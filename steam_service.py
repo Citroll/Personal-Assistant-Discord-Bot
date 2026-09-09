@@ -1,11 +1,18 @@
 """
-Steam price tracking via the public storefront API (no auth/API key required).
+Steam price tracking via the public storefront API (no auth/API key required
+for price lookups; an optional STEAM_API_KEY enables vanity-URL resolution
+for wishlist imports).
 
 Games to track live in games.json, e.g.:
 [
-  {"appid": 271590, "name": "Grand Theft Auto V"},
-  {"appid": 1091500, "name": "Cyberpunk 2077"}
+  {"appid": 271590, "name": "Grand Theft Auto V", "added_by": "123456789012345678"},
+  {"appid": 1091500, "name": "Cyberpunk 2077", "added_by": null}
 ]
+
+"added_by" is the Discord user ID of whoever added the game (via /addgame or
+/wishlist import), or null for games added by hand. When set, that person
+gets a personal ping when the game goes on sale, instead of the general
+@everyone channel alert.
 
 Find an App ID from a store URL: store.steampowered.com/app/<APPID>/Game_Name
 """
@@ -16,9 +23,13 @@ import re
 import requests
 
 GAMES_FILE = os.path.join(os.path.dirname(__file__), "games.json")
-STEAM_API_URL = "https://store.steampowered.com/api/appdetails"
+STEAM_APPDETAILS_URL = "https://store.steampowered.com/api/appdetails"
+STEAM_WISHLIST_URL = "https://store.steampowered.com/wishlist/profiles/{steamid}/wishlistdata/"
+STEAM_RESOLVE_VANITY_URL = "https://api.steampowered.com/ISteamUser/ResolveVanityURL/v1/"
 
 APPID_PATTERN = re.compile(r"/app/(\d+)")
+PROFILE_ID_PATTERN = re.compile(r"/profiles/(\d+)")
+VANITY_PATTERN = re.compile(r"/id/([^/]+)")
 
 
 def extract_appid(text: str) -> int | None:
@@ -30,6 +41,83 @@ def extract_appid(text: str) -> int | None:
     if match:
         return int(match.group(1))
     return None
+
+
+def extract_steamid64(text: str) -> tuple[str | None, str | None]:
+    """Pulls a SteamID64 out of a profile URL or accepts one directly.
+    Returns (steamid64, error_message). error_message is None on success.
+    Vanity URLs (/id/<name>) require STEAM_API_KEY to resolve; without it,
+    returns an error asking for the numeric profile link instead.
+    """
+    text = text.strip()
+
+    if text.isdigit() and len(text) == 17:
+        return text, None
+
+    profile_match = PROFILE_ID_PATTERN.search(text)
+    if profile_match:
+        return profile_match.group(1), None
+
+    vanity_match = VANITY_PATTERN.search(text)
+    if vanity_match:
+        api_key = os.environ.get("STEAM_API_KEY")
+        if not api_key:
+            return None, (
+                "That looks like a custom profile URL (/id/...), which needs a "
+                "STEAM_API_KEY to resolve. Either add one to .env, or use your "
+                "numeric profile link instead (steamcommunity.com/profiles/<numbers>)."
+            )
+        resp = requests.get(
+            STEAM_RESOLVE_VANITY_URL,
+            params={"key": api_key, "vanityurl": vanity_match.group(1)},
+            timeout=15,
+        )
+        resp.raise_for_status()
+        result = resp.json().get("response", {})
+        if result.get("success") == 1:
+            return result["steamid"], None
+        return None, "Couldn't resolve that custom Steam profile URL."
+
+    return None, (
+        "Couldn't find a Steam profile in that. Paste your profile URL "
+        "(steamcommunity.com/profiles/<numbers>) or your raw SteamID64."
+    )
+
+
+def fetch_wishlist(steamid64: str) -> tuple[list[dict], str | None]:
+    """Fetches a public wishlist. Returns (games, error_message).
+    games is a list of {"appid": int, "name": str}.
+    """
+    games = []
+    page = 0
+    while page < 10:  # safety cap — plenty for any real wishlist
+        resp = requests.get(
+            STEAM_WISHLIST_URL.format(steamid=steamid64),
+            params={"p": page},
+            timeout=15,
+        )
+        if resp.status_code != 200:
+            break
+        try:
+            data = resp.json()
+        except ValueError:
+            break
+
+        if not data or "success" in data:
+            # "success" key alone (no game entries) signals an error state,
+            # e.g. private wishlist or invalid profile.
+            if page == 0:
+                return [], "That wishlist is private, empty, or the profile couldn't be found."
+            break
+
+        for appid_str, info in data.items():
+            games.append({"appid": int(appid_str), "name": info.get("name", f"App {appid_str}")})
+
+        page += 1
+
+    if not games:
+        return [], "That wishlist appears to be empty."
+    return games, None
 
 
 def load_watchlist() -> list[dict]:
@@ -44,12 +132,12 @@ def save_watchlist(games: list[dict]):
         json.dump(games, f, indent=2)
 
 
-def add_game(appid: int, name: str) -> bool:
+def add_game(appid: int, name: str, added_by: int | None = None) -> bool:
     """Adds a game to the watchlist if it isn't already there. Returns False if it's a duplicate."""
     games = load_watchlist()
     if any(g["appid"] == appid for g in games):
         return False
-    games.append({"appid": appid, "name": name})
+    games.append({"appid": appid, "name": name, "added_by": added_by})
     save_watchlist(games)
     return True
 
@@ -64,12 +152,35 @@ def remove_game(appid: int) -> str | None:
     return match["name"]
 
 
+def import_wishlist(profile_input: str, added_by: int) -> tuple[list[str], list[str], str | None]:
+    """Imports every game from a public Steam wishlist into the watchlist,
+    tagging each with the Discord user who ran the import.
+    Returns (added_names, skipped_names, error_message).
+    """
+    steamid64, error = extract_steamid64(profile_input)
+    if error:
+        return [], [], error
+
+    wishlist_games, error = fetch_wishlist(steamid64)
+    if error:
+        return [], [], error
+
+    added, skipped = [], []
+    for game in wishlist_games:
+        if add_game(game["appid"], game["name"], added_by=added_by):
+            added.append(game["name"])
+        else:
+            skipped.append(game["name"])
+
+    return added, skipped, None
+
+
 def get_price_info(appid: int, country: str = "CA") -> dict | None:
     """Returns dict with: name, discount_percent, final_price, initial_price, currency.
     Returns None if the app has no price data (e.g. free game, delisted, region-locked).
     """
     resp = requests.get(
-        STEAM_API_URL,
+        STEAM_APPDETAILS_URL,
         params={"appids": appid, "cc": country, "filters": "price_overview,basic"},
         timeout=15,
     )
@@ -97,7 +208,8 @@ def get_price_info(appid: int, country: str = "CA") -> dict | None:
 def check_for_new_sales(store) -> list[dict]:
     """Compares current Steam prices to last-seen state. Returns games that have
     JUST gone on sale (discount > 0 now, and either weren't tracked before or
-    weren't on sale last check). Updates the store with the latest state either way.
+    weren't on sale last check). Each result includes "added_by" from the
+    watchlist entry. Updates the store with the latest state either way.
     """
     watchlist = load_watchlist()
     newly_on_sale = []
@@ -113,7 +225,7 @@ def check_for_new_sales(store) -> list[dict]:
         previous = steam_state.get(key, {"discount_percent": 0})
 
         if info["discount_percent"] > 0 and previous.get("discount_percent", 0) == 0:
-            newly_on_sale.append(info)
+            newly_on_sale.append({**info, "added_by": game.get("added_by")})
 
         steam_state[key] = {
             "discount_percent": info["discount_percent"],

@@ -30,16 +30,19 @@ Runs anywhere Python does — a Raspberry Pi, a spare PC, or a cheap VPS.
 
 - Calendar reminders at configurable thresholds (default: 24h and 1h before an event starts), each firing only once
 - Steam sale detection — alerts only when a tracked game *newly* goes on sale, not on every check
-- Slash commands (`/addgame`, `/removegame`, `/listgames`) so anyone in the server can manage the watchlist — no manual JSON editing needed
-- Notifications go to both your DMs and a channel (Steam alerts are channel-only with an `@everyone` ping)
+- Personal ownership: games added via `/addgame` or `/wishlist import` are tagged to whoever added them, and that person gets a DM + channel ping when their specific game goes on sale. Games with no known owner fall back to an `@everyone` channel alert
+- Import an entire public Steam wishlist in one command
+- On-demand bot health check via `/status`
+- Notifications go to both DMs and a channel where relevant
 - Persists state to a local JSON file, so restarts don't cause duplicate reminders
-- No database, no paid APIs — Google Calendar and Steam's storefront API are both free
+- No database, no paid APIs — Google Calendar and Steam's storefront/wishlist endpoints are both free
 
 ## Requirements
 
 - Python 3.10+
 - A Discord account and server you can add a bot to
 - A Google account (for Calendar access)
+- Optionally, a free [Steam Web API key](https://steamcommunity.com/dev/apikey) if you want `/wishlist import` to work with custom profile URLs (steamcommunity.com/id/yourname) instead of numeric ones
 
 ## Setup
 
@@ -89,13 +92,19 @@ You should see `Logged in as YourBotName#1234` in the terminal. On first run it'
 
 ## Slash commands
 
-Manage the Steam watchlist directly from Discord — no file editing required. Available to anyone in the server:
+Available to anyone in the server:
 
 | Command | Argument | What it does |
 |---|---|---|
-| `/addgame` | `link_or_id` | Adds a game by Steam store URL or numeric App ID |
+| `/addgame` | `link_or_id` | Adds a game by Steam store URL or App ID, tagged to you |
 | `/removegame` | `link_or_id` | Removes a game by the same input |
-| `/listgames` | — | Lists everything currently tracked |
+| `/listgames` | — | Lists everything tracked, and who added each one |
+| `/wishlist import` | `profile` | Imports every game from a public Steam wishlist, tagged to you |
+| `/status` | — | Shows uptime, last check time, and calendar/Steam connection health |
+
+**How ownership works:** any game added via `/addgame` or `/wishlist import` is tagged to whoever ran the command. When that game goes on sale, only that person gets DMed and @-mentioned in the channel — not the whole server. Games with no known owner (e.g. hand-edited into `games.json`) fall back to a general `@everyone` channel alert.
+
+**Wishlist import:** point it at your Steam profile — `steamcommunity.com/profiles/<numbers>` works out of the box; a custom URL like `steamcommunity.com/id/yourname` needs `STEAM_API_KEY` set in `.env` (free, see [Requirements](#requirements)). Your wishlist must be set to **Public** in your Steam privacy settings for this to work.
 
 If commands don't appear when you type `/` in Discord, set `DISCORD_GUILD_ID` in `.env` and restart — this syncs commands instantly to your server instead of waiting up to an hour for the global sync.
 
@@ -118,6 +127,18 @@ The bot only checks for updates while it's running, so it needs to stay up. Opti
 
 - **Cloud hosting** — Railway, Render, or a small VPS work too if you'd rather not rely on hardware at home staying on.
 
+## Running tests
+
+The project has a pytest suite covering the watchlist logic, calendar reminder
+math, Steam wishlist import, storage, and the slash commands themselves — all
+with Discord/Google/Steam network calls mocked out, so tests never touch your
+real `state.json`, `games.json`, or any live API.
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
 ## Project layout
 
 ```
@@ -125,6 +146,7 @@ bot.py               # Entry point: Discord client, scheduler, slash commands
 calendar_service.py  # Google Calendar OAuth + event/reminder logic
 steam_service.py     # Steam price lookups + watchlist management
 storage.py           # Tiny JSON key-value store for persisted state
+tests/                # Pytest suite (see "Running tests" above)
 games.json            # Steam watchlist (editable directly or via /addgame)
 state.json            # Auto-generated: tracks sent reminders & last known prices
 credentials.json      # Your Google OAuth client secret (you provide this)
@@ -143,6 +165,7 @@ All settings live in `.env` (copy from `.env.example`):
 | `DISCORD_OWNER_ID` | Yes | Your Discord user ID — DMs go here |
 | `DISCORD_CHANNEL_ID` | Yes | Channel ID for posted alerts |
 | `DISCORD_GUILD_ID` | No | Your server ID, for instant slash-command sync |
+| `STEAM_API_KEY` | No | Enables `/wishlist import` for custom (non-numeric) profile URLs |
 | `CHECK_INTERVAL_MINUTES` | No (default `60`) | How often to check calendar + Steam |
 | `CALENDAR_REMINDER_HOURS` | No (default `24,1`) | Comma-separated hours-before-event to remind at |
 

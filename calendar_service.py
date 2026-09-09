@@ -54,9 +54,9 @@ def get_upcoming_events(days_ahead: int = 14) -> list[dict]:
     creds = _get_credentials()
     service = build("calendar", "v3", credentials=creds)
 
-    now = datetime.datetime.utcnow()
-    time_min = now.isoformat() + "Z"
-    time_max = (now + datetime.timedelta(days=days_ahead)).isoformat() + "Z"
+    now = datetime.datetime.now(datetime.timezone.utc)
+    time_min = now.isoformat()
+    time_max = (now + datetime.timedelta(days=days_ahead)).isoformat()
 
     events_result = (
         service.events()
@@ -112,9 +112,17 @@ def get_due_reminders(events: list[dict], reminder_hours: list[int], already_sen
             key = f"{event['id']}:{threshold}"
             if key in already_sent:
                 continue
-            # Fire once the event has come within the threshold window
-            # (and hasn't already happened).
-            if 0 <= hours_until <= threshold:
+            if threshold == 0:
+                # "0 hours before" means "the event has started" - fire once
+                # hours_until crosses to zero or below, not only at the
+                # infinitesimal instant hours_until == 0 (which periodic
+                # polling would essentially never land on).
+                due_now = hours_until <= 0
+            else:
+                # Fire once the event has come within the threshold window
+                # (and hasn't already happened).
+                due_now = 0 <= hours_until <= threshold
+            if due_now:
                 due.append({**event, "threshold": threshold, "key": key})
 
     return due
