@@ -1,0 +1,16 @@
+[Unit]
+Description=Personal Discord notification bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Change these two paths to match where you put the project and your user account
+WorkingDirectory=/home/pi/discord-bot
+ExecStart=/home/pi/discord-bot/venv/bin/python /home/pi/discord-bot/bot.py
+Restart=on-failure
+RestartSec=10
+User=pi
+
+[Install]
+WantedBy=multi-user.target

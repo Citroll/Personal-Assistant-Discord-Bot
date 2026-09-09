@@ -1,0 +1,120 @@
+"""
+Google Calendar integration.
+
+First-time setup:
+  1. In Google Cloud Console, create a project, enable the "Google Calendar API",
+     and create OAuth 2.0 credentials of type "Desktop app".
+  2. Download the credentials JSON and save it next to this file as `credentials.json`.
+  3. Run `python calendar_service.py` once by itself (or just start the bot) -
+     a browser window will open asking you to log in and grant read-only calendar
+     access. This creates `token.json`, which is reused automatically after that.
+
+The bot only ever reads your calendar (calendar.readonly scope) - it can't
+create, edit, or delete anything.
+"""
+import datetime
+import os
+
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import InstalledAppFlow
+from googleapiclient.discovery import build
+
+SCOPES = ["https://www.googleapis.com/auth/calendar.readonly"]
+CREDENTIALS_FILE = os.path.join(os.path.dirname(__file__), "credentials.json")
+TOKEN_FILE = os.path.join(os.path.dirname(__file__), "token.json")
+
+
+def _get_credentials() -> Credentials:
+    creds = None
+    if os.path.exists(TOKEN_FILE):
+        creds = Credentials.from_authorized_user_file(TOKEN_FILE, SCOPES)
+
+    if not creds or not creds.valid:
+        if creds and creds.expired and creds.refresh_token:
+            creds.refresh(Request())
+        else:
+            if not os.path.exists(CREDENTIALS_FILE):
+                raise FileNotFoundError(
+                    "credentials.json not found. Download OAuth credentials from "
+                    "Google Cloud Console and place them next to calendar_service.py."
+                )
+            flow = InstalledAppFlow.from_client_secrets_file(CREDENTIALS_FILE, SCOPES)
+            creds = flow.run_local_server(port=0)
+        with open(TOKEN_FILE, "w") as f:
+            f.write(creds.to_json())
+
+    return creds
+
+
+def get_upcoming_events(days_ahead: int = 14) -> list[dict]:
+    """Return events starting between now and `days_ahead` days from now,
+    sorted by start time. Each dict has: id, summary, start (datetime), all_day (bool).
+    """
+    creds = _get_credentials()
+    service = build("calendar", "v3", credentials=creds)
+
+    now = datetime.datetime.utcnow()
+    time_min = now.isoformat() + "Z"
+    time_max = (now + datetime.timedelta(days=days_ahead)).isoformat() + "Z"
+
+    events_result = (
+        service.events()
+        .list(
+            calendarId="primary",
+            timeMin=time_min,
+            timeMax=time_max,
+            singleEvents=True,
+            orderBy="startTime",
+            maxResults=100,
+        )
+        .execute()
+    )
+
+    events = []
+    for item in events_result.get("items", []):
+        start_raw = item["start"].get("dateTime", item["start"].get("date"))
+        all_day = "dateTime" not in item["start"]
+        if all_day:
+            start_dt = datetime.datetime.fromisoformat(start_raw).replace(
+                tzinfo=datetime.timezone.utc
+            )
+        else:
+            start_dt = datetime.datetime.fromisoformat(start_raw)
+
+        events.append(
+            {
+                "id": item["id"],
+                "summary": item.get("summary", "(no title)"),
+                "start": start_dt,
+                "all_day": all_day,
+            }
+        )
+
+    return events
+
+
+def get_due_reminders(events: list[dict], reminder_hours: list[int], already_sent: set) -> list[dict]:
+    """Given upcoming events, figure out which (event, threshold) reminders are due now
+    but haven't been sent yet. `already_sent` holds keys already notified, in the form
+    "<event_id>:<threshold_hours>".
+    """
+    now = datetime.datetime.now(datetime.timezone.utc)
+    due = []
+
+    for event in events:
+        start = event["start"]
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=datetime.timezone.utc)
+        hours_until = (start - now).total_seconds() / 3600
+
+        for threshold in sorted(reminder_hours, reverse=True):
+            key = f"{event['id']}:{threshold}"
+            if key in already_sent:
+                continue
+            # Fire once the event has come within the threshold window
+            # (and hasn't already happened).
+            if 0 <= hours_until <= threshold:
+                due.append({**event, "threshold": threshold, "key": key})
+
+    return due
