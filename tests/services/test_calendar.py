@@ -16,6 +16,20 @@ def make_event(event_id: str, hours_from_now: float, summary: str = "Test event"
     return {"id": event_id, "summary": summary, "start": start, "all_day": False}
 
 
+class TestFormatTimeUntil:
+    @pytest.mark.parametrize("delta, expected", [
+        ({"days": 1, "hours": 1, "minutes": 23}, "1d 1hr 23mins"),
+        ({"minutes": 22}, "22mins"),
+        ({"hours": 2, "minutes": 1}, "2hrs 1min"),
+        ({"days": 2}, "2d"),
+        ({"days": 1, "minutes": 5}, "1d 5mins"),
+        ({"minutes": 59, "seconds": 45}, "1hr"),
+        ({"seconds": 10}, "less than 1min"),
+    ])
+    def test_formats_to_the_nearest_minute(self, delta, expected):
+        assert calendar_service.format_time_until(datetime.timedelta(**delta)) == expected
+
+
 class TestGetDueReminders:
     def test_event_within_24h_window_fires_24h_reminder_only(self):
         events = [make_event("evt1", hours_from_now=2)]

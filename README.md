@@ -30,7 +30,7 @@ Runs anywhere Python does — a Raspberry Pi, a spare PC, or a cheap VPS.
 
 ## Features
 
-- Calendar reminders at configurable thresholds (default: 24h and 1h before an event starts), each firing only once. All-day events are timed from midnight in your Google Calendar's own timezone
+- Calendar reminders at configurable thresholds (default: 24h and 1h before an event starts), each firing only once and showing the exact time left (e.g. `1d 1hr 23mins`). All-day events are timed from midnight in your Google Calendar's own timezone
 - Steam sale detection — alerts only when a tracked game *newly* goes on sale, not on every check
 - Personal ownership: games added via `/addgame` or `/wishlist import` are tagged to whoever added them, and that person gets a DM + channel ping when their specific game goes on sale. Games with no known owner fall back to an `@everyone` channel alert
 - Import an entire public Steam wishlist in one command

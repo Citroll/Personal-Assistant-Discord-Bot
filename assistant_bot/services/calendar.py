@@ -117,6 +117,25 @@ def get_upcoming_events(days_ahead: int = 14) -> list[dict]:
     return events
 
 
+def format_time_until(delta: datetime.timedelta) -> str:
+    """Formats a positive duration to the nearest minute, skipping zero parts:
+    "1d 1hr 23mins", "2hrs", "22mins".
+    """
+    minutes = round(delta.total_seconds() / 60)
+    if minutes < 1:
+        return "less than 1min"
+    days, minutes = divmod(minutes, 24 * 60)
+    hours, minutes = divmod(minutes, 60)
+    parts = []
+    if days:
+        parts.append(f"{days}d")
+    if hours:
+        parts.append(f"{hours}hr" + ("s" if hours > 1 else ""))
+    if minutes:
+        parts.append(f"{minutes}min" + ("s" if minutes > 1 else ""))
+    return " ".join(parts)
+
+
 def get_due_reminders(events: list[dict], reminder_hours: list[int], already_sent: set) -> list[dict]:
     """Given upcoming events, figure out which (event, threshold) reminders are due now
     but haven't been sent yet. `already_sent` holds keys already notified, in the form

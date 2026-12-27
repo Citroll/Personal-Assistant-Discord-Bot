@@ -13,10 +13,11 @@ def cog(bot):
     return CalendarCog(bot)
 
 
-def due_reminder(threshold: int, summary: str = "Team standup") -> dict:
+def due_reminder(threshold: int, summary: str = "Team standup",
+                 starts_in: datetime.timedelta = datetime.timedelta(minutes=22)) -> dict:
     return {
         "id": "evt1", "summary": summary, "threshold": threshold,
-        "key": f"evt1:{threshold}", "start": datetime.datetime.now(),
+        "key": f"evt1:{threshold}", "start": datetime.datetime.now(datetime.timezone.utc) + starts_in,
     }
 
 
@@ -37,16 +38,38 @@ class TestCalendarCheck:
 
         mock_discord_io["dm"].assert_awaited_once()
         assert "Team standup" in mock_discord_io["dm"].call_args[0][0]
-        assert "~1h" in mock_discord_io["dm"].call_args[0][0]
+        assert "in 22mins (starts" in mock_discord_io["dm"].call_args[0][0]
         assert "evt1:1" in bot.store.get("calendar_sent", [])
 
-    async def test_threshold_of_24_or_more_is_shown_in_days(self, cog, monkeypatch, mock_discord_io):
+    async def test_message_shows_exact_time_left(self, cog, monkeypatch, mock_discord_io):
+        reminder = due_reminder(48, starts_in=datetime.timedelta(days=1, hours=1, minutes=23))
         monkeypatch.setattr(calendar_service, "get_upcoming_events", lambda **k: [])
-        monkeypatch.setattr(calendar_service, "get_due_reminders", lambda events, hours, sent: [due_reminder(48)])
+        monkeypatch.setattr(calendar_service, "get_due_reminders", lambda events, hours, sent: [reminder])
 
         await cog.run_check()
 
-        assert "2d" in mock_discord_io["dm"].call_args[0][0]
+        assert "is coming up in 1d 1hr 23mins (starts" in mock_discord_io["dm"].call_args[0][0]
+
+    async def test_started_event_says_so(self, cog, monkeypatch, mock_discord_io):
+        reminder = due_reminder(0, starts_in=datetime.timedelta(minutes=-3))
+        monkeypatch.setattr(calendar_service, "get_upcoming_events", lambda **k: [])
+        monkeypatch.setattr(calendar_service, "get_due_reminders", lambda events, hours, sent: [reminder])
+
+        await cog.run_check()
+
+        assert "has started" in mock_discord_io["dm"].call_args[0][0]
+
+    async def test_thresholds_due_together_send_one_message(self, cog, bot, monkeypatch, mock_discord_io):
+        monkeypatch.setattr(calendar_service, "get_upcoming_events", lambda **k: [])
+        monkeypatch.setattr(
+            calendar_service, "get_due_reminders",
+            lambda events, hours, sent: [due_reminder(24), due_reminder(1)],
+        )
+
+        await cog.run_check()
+
+        mock_discord_io["dm"].assert_awaited_once()
+        assert set(bot.store.get("calendar_sent")) == {"evt1:24", "evt1:1"}
 
     async def test_uses_configured_reminder_hours_and_sent_keys(self, cog, bot, monkeypatch, mock_discord_io):
         bot.store.set("calendar_sent", ["old:24"])
