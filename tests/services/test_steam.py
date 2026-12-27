@@ -194,7 +194,7 @@ class TestCheckForNewSales:
             "currency": "CAD",
         })
 
-        alerts = steam_service.check_for_new_sales(fake_store)
+        alerts = steam_service.check_for_new_sales(fake_store).newly_on_sale
         assert len(alerts) == 1
         assert alerts[0]["name"] == "Cyberpunk 2077"
         assert alerts[0]["added_by"] == 42
@@ -205,7 +205,7 @@ class TestCheckForNewSales:
             "name": "Cyberpunk 2077", "discount_percent": 0,
             "final_price": 59.99, "initial_price": 59.99, "currency": "CAD",
         })
-        assert steam_service.check_for_new_sales(fake_store) == []
+        assert steam_service.check_for_new_sales(fake_store) == steam_service.SaleCheckResult()
 
     def test_does_not_repeat_alert_on_subsequent_checks(self, isolated_games_file, fake_store, monkeypatch):
         steam_service.add_game(1091500, "Cyberpunk 2077")
@@ -214,8 +214,8 @@ class TestCheckForNewSales:
             "final_price": 41.99, "initial_price": 59.99, "currency": "CAD",
         })
 
-        first_pass = steam_service.check_for_new_sales(fake_store)
-        second_pass = steam_service.check_for_new_sales(fake_store)
+        first_pass = steam_service.check_for_new_sales(fake_store).newly_on_sale
+        second_pass = steam_service.check_for_new_sales(fake_store).newly_on_sale
 
         assert len(first_pass) == 1
         assert second_pass == []  # already alerted, discount hasn't changed
@@ -239,14 +239,51 @@ class TestCheckForNewSales:
             "name": "Cyberpunk 2077", "discount_percent": 60,
             "final_price": 23.99, "initial_price": 59.99, "currency": "CAD",
         })
-        third_pass = steam_service.check_for_new_sales(fake_store)  # new sale
+        third_pass = steam_service.check_for_new_sales(fake_store).newly_on_sale  # new sale
 
         assert len(third_pass) == 1
 
     def test_games_with_no_price_data_are_skipped_not_errored(self, isolated_games_file, fake_store, monkeypatch):
         steam_service.add_game(999999, "Delisted Game")
         monkeypatch.setattr(steam_service, "get_price_info", lambda appid, **k: None)
-        assert steam_service.check_for_new_sales(fake_store) == []
+        assert steam_service.check_for_new_sales(fake_store) == steam_service.SaleCheckResult()
+
+    def test_one_failed_lookup_does_not_stop_the_others(self, isolated_games_file, fake_store, monkeypatch):
+        steam_service.add_game(1, "Flaky Game")
+        steam_service.add_game(2, "Healthy Game", added_by=42)
+
+        def fake_price(appid, **k):
+            if appid == 1:
+                raise steam_service.requests.HTTPError("429 Too Many Requests")
+            return {"name": "Healthy Game", "discount_percent": 50,
+                    "final_price": 10.0, "initial_price": 20.0, "currency": "CAD"}
+
+        monkeypatch.setattr(steam_service, "get_price_info", fake_price)
+        result = steam_service.check_for_new_sales(fake_store)
+
+        assert result.failed == ["Flaky Game"]
+        assert [g["name"] for g in result.newly_on_sale] == ["Healthy Game"]
+        # The healthy game's state was saved; the failed one wasn't touched.
+        assert set(fake_store.get("steam_state")) == {"2"}
+
+    def test_failed_game_still_alerts_once_it_can_be_checked(self, isolated_games_file, fake_store, monkeypatch):
+        steam_service.add_game(1, "Flaky Game")
+        fake_store.set("steam_state", {"1": {"discount_percent": 0, "final_price": 20.0}})
+
+        def down(appid, **k):
+            raise ValueError("bad JSON")
+
+        monkeypatch.setattr(steam_service, "get_price_info", down)
+        steam_service.check_for_new_sales(fake_store)  # went on sale, but lookup failed
+        assert fake_store.get("steam_state")["1"]["discount_percent"] == 0  # unchanged
+
+        monkeypatch.setattr(steam_service, "get_price_info", lambda appid, **k: {
+            "name": "Flaky Game", "discount_percent": 50,
+            "final_price": 10.0, "initial_price": 20.0, "currency": "CAD",
+        })
+        result = steam_service.check_for_new_sales(fake_store)
+        assert [g["name"] for g in result.newly_on_sale] == ["Flaky Game"]
+        assert result.failed == []
 
 
 # ---------------------------------------------------------------------------

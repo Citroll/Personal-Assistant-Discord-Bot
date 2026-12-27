@@ -14,14 +14,23 @@ from assistant_bot.cogs.base import FeatureCog
 from assistant_bot.services import steam as steam_service
 
 
+class SteamCheckError(Exception):
+    """Some games' prices couldn't be fetched this check."""
+
+    def __init__(self, failed: list[str]):
+        shown = ", ".join(failed[:5]) + (f" and {len(failed) - 5} more" if len(failed) > 5 else "")
+        super().__init__(f"Couldn't fetch prices for {len(failed)} game(s): {shown}. Will retry next check.")
+        self.failed = failed
+
+
 class SteamCog(FeatureCog):
     feature_name = "Steam"
 
     wishlist = app_commands.Group(name="wishlist", description="Manage Steam wishlist imports")
 
     async def run_check(self) -> None:
-        newly_on_sale = await asyncio.to_thread(steam_service.check_for_new_sales, self.bot.store)
-        for game in newly_on_sale:
+        result = await asyncio.to_thread(steam_service.check_for_new_sales, self.bot.store)
+        for game in result.newly_on_sale:
             message = (
                 f"🎮 **Sale alert:** {game['name']} is now "
                 f"{game['discount_percent']}% off — "
@@ -32,6 +41,11 @@ class SteamCog(FeatureCog):
                 await self.bot.notifier.send(message, dm_user_id=int(added_by))
             else:
                 await self.bot.notifier.send(message, ping_everyone=True, dm=False)
+
+        if result.failed:
+            # Raised after alerts go out, so the bot records it for /status
+            # without losing the sales that were found.
+            raise SteamCheckError(result.failed)
 
     @app_commands.command(name="addgame", description="Track a Steam game's price by store link or App ID")
     @app_commands.describe(link_or_id="Steam store URL (e.g. store.steampowered.com/app/1091500/...) or a raw App ID")

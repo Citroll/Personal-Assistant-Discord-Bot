@@ -21,6 +21,7 @@ import os
 import re
 import threading
 import time
+from dataclasses import dataclass, field
 
 import requests
 
@@ -264,19 +265,37 @@ def get_price_info(appid: int, country: str = "CA") -> dict | None:
     }
 
 
-def check_for_new_sales(store) -> list[dict]:
-    """Compares current Steam prices to last-seen state. Returns games that have
-    JUST gone on sale (discount > 0 now, and either weren't tracked before or
-    weren't on sale last check). Each result includes "added_by" from the
-    watchlist entry. Updates the store with the latest state either way.
+@dataclass
+class SaleCheckResult:
+    newly_on_sale: list[dict] = field(default_factory=list)
+    # Names of games whose price lookup failed this check (e.g. Steam timed
+    # out or rate-limited us). Their saved state is left untouched.
+    failed: list[str] = field(default_factory=list)
+
+
+def check_for_new_sales(store) -> SaleCheckResult:
+    """Compares current Steam prices to last-seen state. Reports games that
+    have JUST gone on sale (discount > 0 now, and either weren't tracked
+    before or weren't on sale last check); each includes "added_by" from the
+    watchlist entry.
+
+    One game's lookup failing doesn't stop the rest: it's listed in
+    `failed`, and its previous state is kept, so if it went on sale in the
+    meantime the next successful check still alerts. State for every game
+    that was checked is saved either way.
     """
     watchlist = load_watchlist()
-    newly_on_sale = []
+    result = SaleCheckResult()
     steam_state = store.get("steam_state", {})
 
     for game in watchlist:
         appid = game["appid"]
-        info = get_price_info(appid)
+        try:
+            info = get_price_info(appid)
+        except Exception as e:  # any one bad response shouldn't sink the whole check
+            print(f"Failed to check price for {game.get('name', appid)} ({appid}): {e}")
+            result.failed.append(game.get("name", f"App {appid}"))
+            continue
         if info is None:
             continue
 
@@ -284,7 +303,7 @@ def check_for_new_sales(store) -> list[dict]:
         previous = steam_state.get(key, {"discount_percent": 0})
 
         if info["discount_percent"] > 0 and previous.get("discount_percent", 0) == 0:
-            newly_on_sale.append({**info, "added_by": game.get("added_by")})
+            result.newly_on_sale.append({**info, "added_by": game.get("added_by")})
 
         steam_state[key] = {
             "discount_percent": info["discount_percent"],
@@ -292,4 +311,4 @@ def check_for_new_sales(store) -> list[dict]:
         }
 
     store.set("steam_state", steam_state)
-    return newly_on_sale
+    return result

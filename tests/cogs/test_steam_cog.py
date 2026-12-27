@@ -6,8 +6,9 @@ real data/games.json is never read or written.
 """
 import pytest
 
-from assistant_bot.cogs.steam import SteamCog
+from assistant_bot.cogs.steam import SteamCheckError, SteamCog
 from assistant_bot.services import steam as steam_service
+from assistant_bot.services.steam import SaleCheckResult
 from tests.conftest import make_interaction
 
 
@@ -133,11 +134,11 @@ class TestWishlistImport:
 
 class TestSaleAlerts:
     async def test_game_with_owner_routes_to_personal_ping(self, cog, monkeypatch, mock_discord_io):
-        monkeypatch.setattr(steam_service, "check_for_new_sales", lambda store: [{
+        monkeypatch.setattr(steam_service, "check_for_new_sales", lambda store: SaleCheckResult([{
             "name": "Cyberpunk 2077", "discount_percent": 50,
             "final_price": 29.99, "initial_price": 59.99, "currency": "CAD",
             "added_by": 555,
-        }])
+        }]))
 
         await cog.run_check()
 
@@ -148,11 +149,11 @@ class TestSaleAlerts:
         assert "50% off" in channel_message and "$29.99" in channel_message
 
     async def test_game_without_owner_routes_to_everyone_ping(self, cog, monkeypatch, mock_discord_io):
-        monkeypatch.setattr(steam_service, "check_for_new_sales", lambda store: [{
+        monkeypatch.setattr(steam_service, "check_for_new_sales", lambda store: SaleCheckResult([{
             "name": "Grand Theft Auto V", "discount_percent": 50,
             "final_price": 19.99, "initial_price": 39.99, "currency": "CAD",
             "added_by": None,
-        }])
+        }]))
 
         await cog.run_check()
 
@@ -161,7 +162,7 @@ class TestSaleAlerts:
 
     async def test_check_passes_the_bot_store(self, cog, bot, monkeypatch):
         seen = []
-        monkeypatch.setattr(steam_service, "check_for_new_sales", lambda store: seen.append(store) or [])
+        monkeypatch.setattr(steam_service, "check_for_new_sales", lambda store: seen.append(store) or SaleCheckResult())
         await cog.run_check()
         assert seen == [bot.store]
 
@@ -172,6 +173,32 @@ class TestSaleAlerts:
         monkeypatch.setattr(steam_service, "check_for_new_sales", boom)
         with pytest.raises(RuntimeError):
             await cog.run_check()
+
+    async def test_partial_failure_sends_alerts_then_reports_failed_games(self, cog, monkeypatch, mock_discord_io):
+        monkeypatch.setattr(steam_service, "check_for_new_sales", lambda store: SaleCheckResult(
+            newly_on_sale=[{"name": "Healthy Game", "discount_percent": 50,
+                            "final_price": 10.0, "initial_price": 20.0, "added_by": 555}],
+            failed=["Flaky Game"],
+        ))
+
+        with pytest.raises(SteamCheckError, match="1 game\\(s\\): Flaky Game"):
+            await cog.run_check()
+
+        mock_discord_io["channel"].assert_awaited_once()  # the found sale still went out
+
+    async def test_partial_failure_shows_in_status(self, bot, monkeypatch, mock_discord_io):
+        await bot.add_cog(SteamCog(bot))
+        monkeypatch.setattr(steam_service, "check_for_new_sales",
+                            lambda store: SaleCheckResult(failed=["Flaky Game"]))
+
+        await bot.run_checks()
+
+        assert "Flaky Game" in bot.health.status_of("Steam")
+
+    def test_long_failure_lists_are_truncated(self):
+        message = str(SteamCheckError([f"Game {i}" for i in range(8)]))
+        assert message.startswith("Couldn't fetch prices for 8 game(s): Game 0, Game 1")
+        assert "Game 4 and 3 more." in message
 
 
 class TestRunsOffEventLoop:
@@ -191,7 +218,7 @@ class TestRunsOffEventLoop:
 
     async def test_sale_check(self, cog, monkeypatch):
         seen = []
-        monkeypatch.setattr(steam_service, "check_for_new_sales", self.recorder(seen, []))
+        monkeypatch.setattr(steam_service, "check_for_new_sales", self.recorder(seen, SaleCheckResult()))
         await cog.run_check()
         assert seen == [False]
 
