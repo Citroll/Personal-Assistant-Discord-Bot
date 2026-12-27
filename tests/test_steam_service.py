@@ -254,66 +254,108 @@ class TestCheckForNewSales:
 # ---------------------------------------------------------------------------
 
 class TestWishlistImport:
-    def test_fetch_wishlist_parses_pages_until_empty(self, monkeypatch):
-        page0 = {
-            "271590": {"name": "Grand Theft Auto V"},
-            "1091500": {"name": "Cyberpunk 2077"},
-        }
-        calls = {"count": 0}
+    @staticmethod
+    def _fake_steam(monkeypatch, wishlist_payload, store_items=None, wishlist_status=200, items_fail=False):
+        """Routes requests.get to canned GetWishlist / GetItems responses.
+        Returns a list of (url, params) for every call made.
+        """
+        calls = []
 
         class FakeResponse:
             def __init__(self, payload, status=200):
                 self._payload = payload
                 self.status_code = status
 
+            def raise_for_status(self):
+                if self.status_code != 200:
+                    raise steam_service.requests.HTTPError(f"{self.status_code} error")
+
             def json(self):
+                if isinstance(self._payload, Exception):
+                    raise self._payload
                 return self._payload
 
         def fake_get(url, params=None, timeout=None):
-            calls["count"] += 1
-            if params["p"] == 0:
-                return FakeResponse(page0)
-            return FakeResponse({"success": 2})  # signals end of pages
+            calls.append((url, params))
+            if url == steam_service.STEAM_WISHLIST_URL:
+                return FakeResponse(wishlist_payload, wishlist_status)
+            if url == steam_service.STEAM_GET_ITEMS_URL:
+                if items_fail:
+                    raise steam_service.requests.ConnectionError("boom")
+                requested = [i["appid"] for i in json.loads(params["input_json"])["ids"]]
+                items = [it for it in (store_items or []) if it["id"] in requested]
+                return FakeResponse({"response": {"store_items": items}})
+            raise AssertionError(f"unexpected URL {url}")
 
         monkeypatch.setattr(steam_service.requests, "get", fake_get)
+        return calls
+
+    def test_fetch_wishlist_returns_named_games_in_priority_order(self, monkeypatch):
+        calls = self._fake_steam(
+            monkeypatch,
+            {"response": {"items": [
+                {"appid": 1091500, "priority": 2},
+                {"appid": 271590, "priority": 1},
+            ]}},
+            store_items=[
+                {"id": 271590, "success": 1, "name": "Grand Theft Auto V"},
+                {"id": 1091500, "success": 1, "name": "Cyberpunk 2077"},
+            ],
+        )
         games, error = steam_service.fetch_wishlist("76561197960287930")
 
         assert error is None
-        assert len(games) == 2
-        assert {"appid": 271590, "name": "Grand Theft Auto V"} in games
+        assert games == [
+            {"appid": 271590, "name": "Grand Theft Auto V"},
+            {"appid": 1091500, "name": "Cyberpunk 2077"},
+        ]
+        assert calls[0] == (steam_service.STEAM_WISHLIST_URL, {"steamid": "76561197960287930"})
+
+    def test_fetch_wishlist_unknown_app_gets_placeholder_name(self, monkeypatch):
+        # Delisted/region-locked apps come back from GetItems with success != 1.
+        self._fake_steam(
+            monkeypatch,
+            {"response": {"items": [{"appid": 42, "priority": 0}]}},
+            store_items=[{"id": 42, "success": 15, "name": ""}],
+        )
+        games, error = steam_service.fetch_wishlist("76561197960287930")
+        assert error is None
+        assert games == [{"appid": 42, "name": "App 42"}]
+
+    def test_fetch_wishlist_name_lookup_failure_still_imports(self, monkeypatch):
+        self._fake_steam(
+            monkeypatch, {"response": {"items": [{"appid": 42, "priority": 0}]}}, items_fail=True
+        )
+        games, error = steam_service.fetch_wishlist("76561197960287930")
+        assert error is None
+        assert games == [{"appid": 42, "name": "App 42"}]
+
+    def test_fetch_app_names_batches_requests(self, monkeypatch):
+        monkeypatch.setattr(steam_service, "NAMES_BATCH_SIZE", 2)
+        calls = self._fake_steam(
+            monkeypatch,
+            {},
+            store_items=[{"id": i, "success": 1, "name": f"Game {i}"} for i in range(5)],
+        )
+        names = steam_service.fetch_app_names(list(range(5)))
+        assert names == {i: f"Game {i}" for i in range(5)}
+        assert len(calls) == 3
 
     def test_fetch_wishlist_private_or_missing_errors(self, monkeypatch):
-        class FakeResponse:
-            status_code = 200
+        # Steam answers private/empty/nonexistent wishlists with an empty response.
+        self._fake_steam(monkeypatch, {"response": {}})
+        games, error = steam_service.fetch_wishlist("76561197960287930")
+        assert games == []
+        assert "private" in error
 
-            def json(self):
-                return {"success": 2}
-
-        monkeypatch.setattr(steam_service.requests, "get", lambda *a, **k: FakeResponse())
+    def test_fetch_wishlist_http_error_returns_error(self, monkeypatch):
+        self._fake_steam(monkeypatch, {}, wishlist_status=400)
         games, error = steam_service.fetch_wishlist("76561197960287930")
         assert games == []
         assert error is not None
 
-    def test_fetch_wishlist_non_200_status_treated_as_empty(self, monkeypatch):
-        class FakeResponse:
-            status_code = 404
-
-            def json(self):
-                return {}
-
-        monkeypatch.setattr(steam_service.requests, "get", lambda *a, **k: FakeResponse())
-        games, error = steam_service.fetch_wishlist("76561197960287930")
-        assert games == []
-        assert error is not None
-
-    def test_fetch_wishlist_malformed_json_treated_as_empty(self, monkeypatch):
-        class FakeResponse:
-            status_code = 200
-
-            def json(self):
-                raise ValueError("not valid JSON")
-
-        monkeypatch.setattr(steam_service.requests, "get", lambda *a, **k: FakeResponse())
+    def test_fetch_wishlist_malformed_json_returns_error(self, monkeypatch):
+        self._fake_steam(monkeypatch, ValueError("not valid JSON"))
         games, error = steam_service.fetch_wishlist("76561197960287930")
         assert games == []
         assert error is not None

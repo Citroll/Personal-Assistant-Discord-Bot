@@ -24,7 +24,12 @@ import requests
 
 GAMES_FILE = os.path.join(os.path.dirname(__file__), "games.json")
 STEAM_APPDETAILS_URL = "https://store.steampowered.com/api/appdetails"
-STEAM_WISHLIST_URL = "https://store.steampowered.com/wishlist/profiles/{steamid}/wishlistdata/"
+# Replaced Steam's old store.steampowered.com/wishlist/.../wishlistdata/
+# endpoint, which Valve retired (it now just redirects to the store homepage).
+# Public wishlists need no API key here.
+STEAM_WISHLIST_URL = "https://api.steampowered.com/IWishlistService/GetWishlist/v1/"
+STEAM_GET_ITEMS_URL = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/"
+NAMES_BATCH_SIZE = 100
 STEAM_RESOLVE_VANITY_URL = "https://api.steampowered.com/ISteamUser/ResolveVanityURL/v1/"
 
 APPID_PATTERN = re.compile(r"/app/(\d+)")
@@ -84,40 +89,53 @@ def extract_steamid64(text: str) -> tuple[str | None, str | None]:
     )
 
 
+def fetch_app_names(appids: list[int]) -> dict[int, str]:
+    """Looks up store names for many App IDs at once via IStoreBrowseService,
+    NAMES_BATCH_SIZE per request. Returns {appid: name} for the ones Steam
+    knows; delisted/region-locked apps and failed requests are simply left
+    out, so callers should fall back to a placeholder name.
+    """
+    names = {}
+    for i in range(0, len(appids), NAMES_BATCH_SIZE):
+        batch = appids[i:i + NAMES_BATCH_SIZE]
+        input_json = json.dumps({
+            "ids": [{"appid": appid} for appid in batch],
+            "context": {"language": "english", "country_code": "CA"},
+        })
+        try:
+            resp = requests.get(STEAM_GET_ITEMS_URL, params={"input_json": input_json}, timeout=15)
+            resp.raise_for_status()
+            items = resp.json().get("response", {}).get("store_items", [])
+        except (requests.RequestException, ValueError) as e:
+            print(f"Failed to look up Steam app names: {e}")
+            continue
+        for item in items:
+            if item.get("success") == 1 and item.get("name"):
+                names[item["id"]] = item["name"]
+    return names
+
+
 def fetch_wishlist(steamid64: str) -> tuple[list[dict], str | None]:
     """Fetches a public wishlist. Returns (games, error_message).
-    games is a list of {"appid": int, "name": str}.
+    games is a list of {"appid": int, "name": str}, in the user's wishlist
+    priority order.
     """
-    games = []
-    page = 0
-    while page < 10:  # safety cap — plenty for any real wishlist
-        resp = requests.get(
-            STEAM_WISHLIST_URL.format(steamid=steamid64),
-            params={"p": page},
-            timeout=15,
-        )
-        if resp.status_code != 200:
-            break
-        try:
-            data = resp.json()
-        except ValueError:
-            break
+    try:
+        resp = requests.get(STEAM_WISHLIST_URL, params={"steamid": steamid64}, timeout=15)
+        resp.raise_for_status()
+        items = resp.json().get("response", {}).get("items", [])
+    except (requests.RequestException, ValueError):
+        return [], "Steam couldn't fetch that wishlist. Check the profile link, or try again in a bit."
 
-        if not data or "success" in data:
-            # "success" key alone (no game entries) signals an error state,
-            # e.g. private wishlist or invalid profile.
-            if page == 0:
-                return [], "That wishlist is private, empty, or the profile couldn't be found."
-            break
+    if not items:
+        # Steam returns an empty response for private wishlists, empty ones,
+        # and nonexistent profiles alike, so we can't tell them apart.
+        return [], "That wishlist is private, empty, or the profile couldn't be found."
 
-        for appid_str, info in data.items():
-            games.append({"appid": int(appid_str), "name": info.get("name", f"App {appid_str}")})
-
-        page += 1
-
-    if not games:
-        return [], "That wishlist appears to be empty."
-    return games, None
+    items.sort(key=lambda item: item.get("priority", 0))
+    appids = [item["appid"] for item in items]
+    names = fetch_app_names(appids)
+    return [{"appid": appid, "name": names.get(appid, f"App {appid}")} for appid in appids], None
 
 
 def load_watchlist() -> list[dict]:
