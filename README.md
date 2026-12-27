@@ -105,7 +105,7 @@ Available to anyone in the server:
 | `/wishlist import` | `profile` | Imports every game from a public Steam wishlist, tagged to you |
 | `/status` | — | Shows uptime, last check time, and each feature's health |
 
-**How ownership works:** any game added via `/addgame` or `/wishlist import` is tagged to whoever ran the command. When that game goes on sale, only that person gets DMed and @-mentioned in the channel — not the whole server. Games with no known owner (e.g. hand-edited into `data/games.json`) fall back to a general `@everyone` channel alert.
+**How ownership works:** any game added via `/addgame` or `/wishlist import` is tagged to whoever ran the command. When that game goes on sale, only that person gets DMed and @-mentioned in the channel — not the whole server. Games with no known owner (e.g. hand-edited into `data/games.json` when using JSON storage) fall back to a general `@everyone` channel alert.
 
 **Wishlist import:** point it at your Steam profile — `steamcommunity.com/profiles/<numbers>` works out of the box; a custom URL like `steamcommunity.com/id/yourname` needs `STEAM_API_KEY` set in `.env` (free, see [Requirements](#requirements)). Your wishlist must be public: in Steam, go to **Edit Profile → Privacy Settings** and set **Game details** to **Public** (that setting controls wishlist visibility).
 
@@ -134,6 +134,11 @@ The bot only checks for updates while it's running, so it needs to stay up. Opti
   To bring over existing `data/state.json` and `data/games.json`, run this once before the first start (it only copies into an empty database, and leaves the JSON files alone):
   ```bash
   docker compose run --rm bot python -m assistant_bot.storage
+  ```
+  To update to the latest code later:
+  ```bash
+  git pull
+  docker compose up -d --build
   ```
   Never run `docker compose down -v`: it deletes the database.
 
@@ -228,7 +233,8 @@ say an Amazon price tracker:
 
 1. Write `assistant_bot/services/amazon.py` with no Discord imports, so it's easy to unit test.
 2. Write `assistant_bot/cogs/amazon.py` with a `FeatureCog` subclass: set `feature_name`, implement `run_check()`, and add its slash commands. Send alerts with `self.bot.notifier.send(...)` and persist state with `self.bot.store`. Call blocking service functions (network requests, file locks) with `await asyncio.to_thread(...)` so they don't freeze the bot.
-3. Add the cog class to `COGS` in `assistant_bot/bot.py`.
+3. If it saves data, add a table for it to `SCHEMA` in `assistant_bot/storage.py`, plus a branch for its key in both `_select` and `_replace`. The JSON store accepts any key, but PostgreSQL raises `KeyError` for one it doesn't know. Leave `KEYS` alone: it lists what the one-time JSON migration copies.
+4. Add the cog class to `COGS` in `assistant_bot/bot.py`.
 
 The bot calls every feature's `run_check()` each interval. If one raises, the
 error is shown in `/status` and the other features still run.
