@@ -1,0 +1,11 @@
+services:
+  bot:
+    build: .
+    container_name: discord-bot
+    restart: unless-stopped
+    env_file: .env
+    # Run as your normal user so files in ./data stay editable by you.
+    # Check yours with `id -u` and `id -g` (1000 is typical).
+    user: "1000:1000"
+    volumes:
+      - ./data:/data

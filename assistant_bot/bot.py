@@ -15,7 +15,7 @@ from assistant_bot.cogs.steam import SteamCog
 from assistant_bot.config import Settings
 from assistant_bot.health import HealthTracker
 from assistant_bot.notifier import Notifier
-from assistant_bot.storage import JSONStore
+from assistant_bot.storage import JSONStore, PostgresStore, postgres_store
 
 # Every cog the bot loads, in the order they're checked and listed in /status.
 COGS = [CalendarCog, SteamCog, StatusCog]
@@ -25,7 +25,9 @@ class AssistantBot(commands.Bot):
     def __init__(self, settings: Settings):
         super().__init__(command_prefix="!", intents=discord.Intents.default())
         self.settings = settings
-        self.store = JSONStore(str(settings.state_file))
+        self.store = postgres_store() or JSONStore(str(settings.state_file))
+        # Logged so a missing DATABASE_URL can't silently fall back to old JSON files.
+        print(f"Storage: {'PostgreSQL' if isinstance(self.store, PostgresStore) else 'JSON files'}")
         self.notifier = Notifier(self, settings.owner_id, settings.channel_id)
         self.health = HealthTracker()
         self.start_time = datetime.datetime.now(datetime.timezone.utc)

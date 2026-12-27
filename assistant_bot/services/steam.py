@@ -3,7 +3,8 @@ Steam price tracking via the public storefront API (no auth/API key required
 for price lookups; an optional STEAM_API_KEY enables vanity-URL resolution
 for wishlist imports).
 
-Games to track live in data/games.json, e.g.:
+Games to track live in PostgreSQL when DATABASE_URL is set, otherwise in
+data/games.json, e.g.:
 [
   {"appid": 271590, "name": "Grand Theft Auto V", "added_by": "123456789012345678"},
   {"appid": 1091500, "name": "Cyberpunk 2077", "added_by": null}
@@ -26,6 +27,7 @@ from dataclasses import dataclass, field
 import requests
 
 from assistant_bot.config import DATA_DIR
+from assistant_bot.storage import postgres_store
 
 GAMES_FILE = str(DATA_DIR / "games.json")
 STEAM_APPDETAILS_URL = "https://store.steampowered.com/api/appdetails"
@@ -45,7 +47,7 @@ _last_appdetails_request = 0.0
 
 # Service functions run in worker threads (so they don't block Discord), and
 # a slash command can run while a scheduled check does. Every read-modify-write
-# of the watchlist file holds this lock so concurrent changes aren't lost.
+# of the watchlist holds this lock so concurrent changes aren't lost.
 _watchlist_lock = threading.RLock()
 
 APPID_PATTERN = re.compile(r"/app/(\d+)")
@@ -155,6 +157,9 @@ def fetch_wishlist(steamid64: str) -> tuple[list[dict], str | None]:
 
 
 def load_watchlist() -> list[dict]:
+    db = postgres_store()
+    if db:
+        return db.get("watchlist", [])
     if not os.path.exists(GAMES_FILE):
         return []
     with open(GAMES_FILE, "r") as f:
@@ -162,6 +167,10 @@ def load_watchlist() -> list[dict]:
 
 
 def save_watchlist(games: list[dict]):
+    db = postgres_store()
+    if db:
+        db.set("watchlist", games)
+        return
     # Write to a temp file and swap it in, so a concurrent reader never sees
     # a half-written file.
     tmp_path = GAMES_FILE + ".tmp"

@@ -1,4 +1,5 @@
 """/status: uptime, latency, last check time, and each feature's health."""
+import asyncio
 import datetime
 from typing import TYPE_CHECKING
 
@@ -45,6 +46,7 @@ class StatusCog(commands.Cog):
             else:
                 label = f"⚠️ {state}"
             lines.append(f"{cog.feature_name}: {label}")
-        lines.append(f"Games tracked: {len(steam_service.load_watchlist())}")
+        games = await asyncio.to_thread(steam_service.load_watchlist)
+        lines.append(f"Games tracked: {len(games)}")
 
         await interaction.response.send_message("\n".join(lines), ephemeral=True)

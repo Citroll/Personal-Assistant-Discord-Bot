@@ -87,7 +87,7 @@ class SteamCog(FeatureCog):
 
     @app_commands.command(name="listgames", description="Show the current Steam watchlist")
     async def listgames(self, interaction: discord.Interaction):
-        games = steam_service.load_watchlist()
+        games = await asyncio.to_thread(steam_service.load_watchlist)
         if not games:
             await interaction.response.send_message("Watchlist is empty.", ephemeral=True)
             return

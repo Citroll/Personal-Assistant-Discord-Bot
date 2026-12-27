@@ -3,8 +3,10 @@
 credentials.json
 token.json
 
-# Generated/local state
+# Generated/local state (keep the empty folder)
 state.json
+data/*
+!data/.gitkeep
 
 # Python
 venv/

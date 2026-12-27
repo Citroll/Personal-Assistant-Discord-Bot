@@ -17,6 +17,9 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+# Blank rather than unset: load_dotenv() doesn't override existing variables, so
+# a DATABASE_URL in the real .env can't point tests at the real database.
+os.environ["DATABASE_URL"] = ""
 os.environ["BOT_DATA_DIR"] = tempfile.mkdtemp(prefix="discord-bot-tests-")
 
 from assistant_bot.bot import AssistantBot  # noqa: E402

@@ -37,8 +37,8 @@ Runs anywhere Python does — a Raspberry Pi, a spare PC, or a cheap VPS.
 - Steam price lookups are spaced ~1.5s apart to stay within Steam's rate limits, and all network calls run in the background so the bot stays responsive during checks
 - On-demand health check via `/status`; one feature failing (e.g. Google being down) doesn't stop the others
 - Notifications go to both DMs and a channel where relevant
-- Persists state to a local JSON file, so restarts don't cause duplicate reminders
-- No database, no paid APIs — Google Calendar and Steam's storefront/wishlist endpoints are both free
+- Persists state to PostgreSQL (with Docker Compose) or local JSON files, so restarts don't cause duplicate reminders
+- No paid APIs — Google Calendar and Steam's storefront/wishlist endpoints are both free
 
 ## Requirements
 
@@ -126,6 +126,17 @@ The bot only checks for updates while it's running, so it needs to stay up. Opti
   ```
   Edit the `WorkingDirectory`, `ExecStart`, and `User` fields in the service file to match your setup first.
 
+- **Docker Compose (bot + PostgreSQL)** — put `credentials.json` and `token.json` in `data/`, set `POSTGRES_PASSWORD` in `.env`, then:
+  ```bash
+  docker compose up -d --build
+  docker compose logs -f bot   # should say "Storage: PostgreSQL"
+  ```
+  To bring over existing `data/state.json` and `data/games.json`, run this once before the first start (it only copies into an empty database, and leaves the JSON files alone):
+  ```bash
+  docker compose run --rm bot python -m assistant_bot.storage
+  ```
+  Back up the database with `docker compose exec -T db pg_dump -U bot bot > backup.sql`. Never run `docker compose down -v`: it deletes the database.
+
 - **Windows PC** — disable sleep (Settings → Power & battery), then use Task Scheduler with a trigger of "At log on" running `venv\Scripts\pythonw.exe -m assistant_bot` with the project folder as the "Start in" directory.
 
 - **Cloud hosting** — Railway, Render, or a small VPS work too if you'd rather not rely on hardware at home staying on.
@@ -163,6 +174,9 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
+The PostgreSQL tests are skipped unless `TEST_DATABASE_URL` is set. Only point
+it at a throwaway database, because they wipe it.
+
 ## Project layout
 
 ```
@@ -172,7 +186,7 @@ assistant_bot/
   config.py            # Settings from .env, and the data/ folder location
   notifier.py          # Shared DM + channel alert logic
   health.py            # Per-feature health tracking for /status
-  storage.py           # Tiny JSON key-value store for persisted state
+  storage.py           # PostgreSQL or JSON storage, and the JSON-to-PostgreSQL migration
   services/            # Plain logic and API calls, no Discord code
     calendar.py        #   Google Calendar OAuth + reminder math
     steam.py           #   Steam prices, watchlist, wishlist import
@@ -182,12 +196,15 @@ assistant_bot/
     steam.py           #   /addgame, /removegame, /listgames, /wishlist import, sale alerts
     status.py          #   /status
 data/
-  games.json           # Steam watchlist (editable directly or via /addgame)
-  state.json           # Auto-generated: sent reminders & last known prices
+  games.json           # Steam watchlist (not used with PostgreSQL)
+  state.json           # Sent reminders & last known prices (not used with PostgreSQL)
   credentials.json     # Your Google OAuth client secret (you provide this)
   token.json           # Auto-generated after first Google login
 tests/                 # Pytest suite, mirroring the package layout
 .env                   # Your local config (never commit this)
+Dockerfile             # Image for the bot
+compose.yaml           # The bot service
+compose.override.yaml  # Adds PostgreSQL (merged automatically)
 discord-bot.service    # systemd unit for running on Linux/Raspberry Pi
 ```
 
@@ -217,7 +234,9 @@ All settings live in `.env` (copy from `.env.example`):
 | `STEAM_API_KEY` | No | Enables `/wishlist import` for custom (non-numeric) profile URLs |
 | `CHECK_INTERVAL_MINUTES` | No (default `60`) | How often to run every feature's check |
 | `CALENDAR_REMINDER_HOURS` | No (default `24,1`) | Comma-separated hours-before-event to remind at |
-| `BOT_DATA_DIR` | No (default `data/`) | Where the watchlist, state, and Google OAuth files live |
+| `BOT_DATA_DIR` | No (default `data/`) | Where the Google OAuth files and JSON data live |
+| `POSTGRES_PASSWORD` | With Docker Compose | Password for the PostgreSQL container; letters and digits only |
+| `DATABASE_URL` | No | PostgreSQL connection URL; set automatically by Docker Compose. Unset means JSON files |
 
 ## Troubleshooting
 
