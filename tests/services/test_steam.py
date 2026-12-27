@@ -409,3 +409,84 @@ class TestWishlistImport:
         assert added == []
         assert skipped == []
         assert error == "That wishlist is private."
+
+
+# ---------------------------------------------------------------------------
+# Thread safety and rate limiting (service calls run in worker threads)
+# ---------------------------------------------------------------------------
+
+class TestConcurrencyAndThrottling:
+    def test_concurrent_adds_are_not_lost(self, isolated_games_file):
+        import threading
+
+        threads = [
+            threading.Thread(target=steam_service.add_game, args=(appid, f"Game {appid}"))
+            for appid in range(40)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        assert sorted(g["appid"] for g in steam_service.load_watchlist()) == list(range(40))
+
+    def test_save_is_atomic_and_leaves_no_temp_file(self, isolated_games_file):
+        steam_service.save_watchlist([{"appid": 1, "name": "A"}])
+        assert json.loads(isolated_games_file.read_text()) == [{"appid": 1, "name": "A"}]
+        assert not (isolated_games_file.parent / "games.json.tmp").exists()
+
+    def test_import_merges_in_one_write(self, isolated_games_file, monkeypatch):
+        steam_service.add_game(1, "Already tracked", added_by=1)
+        monkeypatch.setattr(steam_service, "extract_steamid64", lambda text: ("765", None))
+        monkeypatch.setattr(steam_service, "fetch_wishlist", lambda steamid: ([
+            {"appid": 1, "name": "Already tracked"},
+            {"appid": 2, "name": "New"},
+            {"appid": 2, "name": "New"},  # duplicate within the wishlist itself
+        ], None))
+        saves = []
+        real_save = steam_service.save_watchlist
+        monkeypatch.setattr(steam_service, "save_watchlist", lambda games: saves.append(1) or real_save(games))
+
+        added, skipped, error = steam_service.import_wishlist("x", added_by=7)
+
+        assert (added, skipped, error) == (["New"], ["Already tracked", "New"], None)
+        assert len(saves) == 1
+        assert [g["appid"] for g in steam_service.load_watchlist()] == [1, 2]
+
+    def test_import_with_nothing_new_does_not_rewrite_file(self, isolated_games_file, monkeypatch):
+        steam_service.add_game(1, "Already tracked")
+        monkeypatch.setattr(steam_service, "extract_steamid64", lambda text: ("765", None))
+        monkeypatch.setattr(steam_service, "fetch_wishlist", lambda steamid: ([{"appid": 1, "name": "x"}], None))
+        monkeypatch.setattr(steam_service, "save_watchlist", lambda games: pytest.fail("should not save"))
+
+        assert steam_service.import_wishlist("x", added_by=7) == ([], ["x"], None)
+
+    def test_price_lookups_are_spaced_out(self, monkeypatch):
+        clock = {"now": 100.0}
+        sleeps = []
+        monkeypatch.setattr(steam_service.time, "monotonic", lambda: clock["now"])
+        monkeypatch.setattr(steam_service.time, "sleep", lambda s: sleeps.append(s) or clock.update(now=clock["now"] + s))
+        monkeypatch.setattr(steam_service, "APPDETAILS_MIN_INTERVAL", 1.5)
+        monkeypatch.setattr(steam_service, "_last_appdetails_request", 0.0)
+
+        steam_service._wait_for_appdetails_slot()  # long since the last request: no wait
+        clock["now"] += 0.5
+        steam_service._wait_for_appdetails_slot()  # 0.5s later: waits the remaining 1.0s
+
+        assert sleeps == [pytest.approx(1.0)]
+
+    def test_get_price_info_is_throttled(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(steam_service, "_wait_for_appdetails_slot", lambda: calls.append("wait"))
+
+        class FakeResponse:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                calls.append("request")
+                return {}
+
+        monkeypatch.setattr(steam_service.requests, "get", lambda *a, **k: FakeResponse())
+        steam_service.get_price_info(42)
+        assert calls == ["wait", "request"]

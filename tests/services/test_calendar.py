@@ -155,6 +155,7 @@ class TestGetUpcomingEvents:
         monkeypatch.setattr(calendar_service, "_get_credentials", lambda: MagicMock())
 
         fake_execute_result = {
+            "timeZone": "America/Vancouver",
             "items": [
                 {
                     "id": "evt1",
@@ -182,7 +183,25 @@ class TestGetUpcomingEvents:
         assert events[1]["id"] == "evt2"
         assert events[1]["summary"] == "(no title)"
         assert events[1]["all_day"] is True
-        assert events[1]["start"].tzinfo is not None  # all-day events get UTC attached
+        # All-day events start at midnight in the calendar's timezone, not UTC.
+        assert events[1]["start"] == datetime.datetime(
+            2026, 9, 20, tzinfo=datetime.timezone(datetime.timedelta(hours=-7))
+        )
+
+    @pytest.mark.parametrize("tz_name", [None, "Not/A_Zone"])
+    def test_all_day_event_falls_back_to_system_timezone(self, monkeypatch, tz_name):
+        monkeypatch.setattr(calendar_service, "_get_credentials", lambda: MagicMock())
+        result = {"items": [{"id": "evt", "start": {"date": "2026-09-20"}}]}
+        if tz_name:
+            result["timeZone"] = tz_name
+        fake_service = MagicMock()
+        fake_service.events.return_value.list.return_value.execute.return_value = result
+        monkeypatch.setattr(calendar_service, "build", lambda *a, **k: fake_service)
+
+        start = calendar_service.get_upcoming_events()[0]["start"]
+
+        local_midnight = datetime.datetime(2026, 9, 20).astimezone()
+        assert start == local_midnight
 
     def test_no_events_returns_empty_list(self, monkeypatch):
         monkeypatch.setattr(calendar_service, "_get_credentials", lambda: MagicMock())

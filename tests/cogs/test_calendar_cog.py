@@ -63,3 +63,27 @@ class TestCalendarCheck:
 
         assert seen == {"hours": bot.settings.reminder_hours, "sent": {"old:24"}}
         mock_discord_io["dm"].assert_not_awaited()
+
+    async def test_all_day_reminder_shows_date_without_a_time(self, cog, monkeypatch, mock_discord_io):
+        reminder = {**due_reminder(24, summary="Rent due"), "all_day": True,
+                    "start": datetime.datetime(2026, 9, 20).astimezone()}
+        monkeypatch.setattr(calendar_service, "get_upcoming_events", lambda **k: [])
+        monkeypatch.setattr(calendar_service, "get_due_reminders", lambda events, hours, sent: [reminder])
+
+        await cog.run_check()
+
+        message = mock_discord_io["dm"].call_args[0][0]
+        assert "(starts Sun Sep 20, all day)" in message
+
+    async def test_google_api_runs_off_the_event_loop_thread(self, cog, monkeypatch, mock_discord_io):
+        import threading
+
+        seen = {}
+
+        def fake_events(**k):
+            seen["thread"] = threading.current_thread()
+            return []
+
+        monkeypatch.setattr(calendar_service, "get_upcoming_events", fake_events)
+        await cog.run_check()
+        assert seen["thread"] is not threading.main_thread()

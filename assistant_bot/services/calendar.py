@@ -14,6 +14,7 @@ create, edit, or delete anything.
 """
 import datetime
 import os
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -49,6 +50,18 @@ def _get_credentials() -> Credentials:
     return creds
 
 
+def _calendar_timezone(tz_name: str | None) -> ZoneInfo | None:
+    """The calendar's timezone (events.list reports it as an IANA name like
+    "America/Vancouver"), or None if it's missing or unknown.
+    """
+    if tz_name:
+        try:
+            return ZoneInfo(tz_name)
+        except (ZoneInfoNotFoundError, ValueError):
+            print(f"Unknown calendar timezone {tz_name!r}; using the system timezone instead.")
+    return None
+
+
 def get_upcoming_events(days_ahead: int = 14) -> list[dict]:
     """Return events starting between now and `days_ahead` days from now,
     sorted by start time. Each dict has: id, summary, start (datetime), all_day (bool).
@@ -73,14 +86,22 @@ def get_upcoming_events(days_ahead: int = 14) -> list[dict]:
         .execute()
     )
 
+    calendar_tz = _calendar_timezone(events_result.get("timeZone"))
+
     events = []
     for item in events_result.get("items", []):
         start_raw = item["start"].get("dateTime", item["start"].get("date"))
         all_day = "dateTime" not in item["start"]
         if all_day:
-            start_dt = datetime.datetime.fromisoformat(start_raw).replace(
-                tzinfo=datetime.timezone.utc
-            )
+            # All-day events are bare dates ("2026-09-20"); they begin at
+            # midnight in the calendar's own timezone, not midnight UTC.
+            midnight = datetime.datetime.fromisoformat(start_raw)
+            if calendar_tz:
+                start_dt = midnight.replace(tzinfo=calendar_tz)
+            else:
+                # Fall back to this machine's timezone, applying its DST
+                # rules for that date (not today's offset).
+                start_dt = midnight.astimezone()
         else:
             start_dt = datetime.datetime.fromisoformat(start_raw)
 

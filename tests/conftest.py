@@ -76,6 +76,14 @@ def mock_discord_io(bot, monkeypatch):
     return {"fetch_user": fetch_user, "dm": fake_user.send, "channel": fake_channel.send}
 
 
+@pytest.fixture(autouse=True)
+def no_steam_throttle(monkeypatch):
+    """Steam price lookups are spaced out to respect rate limits; tests mock
+    the network, so skip the waiting.
+    """
+    monkeypatch.setattr(steam_service, "APPDETAILS_MIN_INTERVAL", 0)
+
+
 @pytest.fixture
 def isolated_games_file(tmp_path, monkeypatch):
     """Points the Steam watchlist file at a throwaway path for one test."""

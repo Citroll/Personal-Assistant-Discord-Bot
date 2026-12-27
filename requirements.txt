@@ -4,3 +4,4 @@ google-auth-oauthlib>=1.2.0
 google-api-python-client>=2.126.0
 requests>=2.31.0
 python-dotenv>=1.0.1
+tzdata; sys_platform == "win32"  # IANA timezones for calendar events (Linux/macOS have them built in)

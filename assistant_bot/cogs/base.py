@@ -8,6 +8,9 @@ To add a feature:
      feature_name, implement run_check(), and add any slash commands.
   3. Add the cog class to COGS in assistant_bot/bot.py.
 
+Service functions are blocking (requests, file I/O), so call them with
+`await asyncio.to_thread(service.fn, ...)` or they'll freeze the whole bot.
+
 The bot calls run_check() every CHECK_INTERVAL_MINUTES. Let errors propagate:
 the bot catches them per feature and shows them in /status, so one broken
 feature never stops the others from running.

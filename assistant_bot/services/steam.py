@@ -19,6 +19,8 @@ Find an App ID from a store URL: store.steampowered.com/app/<APPID>/Game_Name
 import json
 import os
 import re
+import threading
+import time
 
 import requests
 
@@ -33,6 +35,17 @@ STEAM_WISHLIST_URL = "https://api.steampowered.com/IWishlistService/GetWishlist/
 STEAM_GET_ITEMS_URL = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/"
 NAMES_BATCH_SIZE = 100
 STEAM_RESOLVE_VANITY_URL = "https://api.steampowered.com/ISteamUser/ResolveVanityURL/v1/"
+
+# Steam's appdetails endpoint allows roughly 200 requests per 5 minutes, so
+# price lookups are spaced at least this many seconds apart.
+APPDETAILS_MIN_INTERVAL = 1.5
+_appdetails_lock = threading.Lock()
+_last_appdetails_request = 0.0
+
+# Service functions run in worker threads (so they don't block Discord), and
+# a slash command can run while a scheduled check does. Every read-modify-write
+# of the watchlist file holds this lock so concurrent changes aren't lost.
+_watchlist_lock = threading.RLock()
 
 APPID_PATTERN = re.compile(r"/app/(\d+)")
 PROFILE_ID_PATTERN = re.compile(r"/profiles/(\d+)")
@@ -148,28 +161,34 @@ def load_watchlist() -> list[dict]:
 
 
 def save_watchlist(games: list[dict]):
-    with open(GAMES_FILE, "w") as f:
+    # Write to a temp file and swap it in, so a concurrent reader never sees
+    # a half-written file.
+    tmp_path = GAMES_FILE + ".tmp"
+    with open(tmp_path, "w") as f:
         json.dump(games, f, indent=2)
+    os.replace(tmp_path, GAMES_FILE)
 
 
 def add_game(appid: int, name: str, added_by: int | None = None) -> bool:
     """Adds a game to the watchlist if it isn't already there. Returns False if it's a duplicate."""
-    games = load_watchlist()
-    if any(g["appid"] == appid for g in games):
-        return False
-    games.append({"appid": appid, "name": name, "added_by": added_by})
-    save_watchlist(games)
-    return True
+    with _watchlist_lock:
+        games = load_watchlist()
+        if any(g["appid"] == appid for g in games):
+            return False
+        games.append({"appid": appid, "name": name, "added_by": added_by})
+        save_watchlist(games)
+        return True
 
 
 def remove_game(appid: int) -> str | None:
     """Removes a game by App ID. Returns its stored name if found, else None."""
-    games = load_watchlist()
-    match = next((g for g in games if g["appid"] == appid), None)
-    if not match:
-        return None
-    save_watchlist([g for g in games if g["appid"] != appid])
-    return match["name"]
+    with _watchlist_lock:
+        games = load_watchlist()
+        match = next((g for g in games if g["appid"] == appid), None)
+        if not match:
+            return None
+        save_watchlist([g for g in games if g["appid"] != appid])
+        return match["name"]
 
 
 def import_wishlist(profile_input: str, added_by: int) -> tuple[list[str], list[str], str | None]:
@@ -186,19 +205,39 @@ def import_wishlist(profile_input: str, added_by: int) -> tuple[list[str], list[
         return [], [], error
 
     added, skipped = [], []
-    for game in wishlist_games:
-        if add_game(game["appid"], game["name"], added_by=added_by):
+    with _watchlist_lock:  # one read and one write for the whole import
+        games = load_watchlist()
+        tracked = {g["appid"] for g in games}
+        for game in wishlist_games:
+            if game["appid"] in tracked:
+                skipped.append(game["name"])
+                continue
+            games.append({"appid": game["appid"], "name": game["name"], "added_by": added_by})
+            tracked.add(game["appid"])
             added.append(game["name"])
-        else:
-            skipped.append(game["name"])
+        if added:
+            save_watchlist(games)
 
     return added, skipped, None
+
+
+def _wait_for_appdetails_slot() -> None:
+    """Blocks until APPDETAILS_MIN_INTERVAL has passed since the previous
+    appdetails request, across all threads.
+    """
+    global _last_appdetails_request
+    with _appdetails_lock:
+        wait = _last_appdetails_request + APPDETAILS_MIN_INTERVAL - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _last_appdetails_request = time.monotonic()
 
 
 def get_price_info(appid: int, country: str = "CA") -> dict | None:
     """Returns dict with: name, discount_percent, final_price, initial_price, currency.
     Returns None if the app has no price data (e.g. free game, delisted, region-locked).
     """
+    _wait_for_appdetails_slot()
     resp = requests.get(
         STEAM_APPDETAILS_URL,
         params={"appids": appid, "cc": country, "filters": "price_overview,basic"},

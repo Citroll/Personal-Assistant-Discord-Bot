@@ -3,7 +3,7 @@
 A self-hosted Discord bot that keeps you on top of two things:
 
 - **📅 Google Calendar** — DMs and posts a reminder as your events/deadlines approach (e.g. 24h and 1h out).
-- **🎮 Steam sales** — watches a list of games you choose and pings the channel (with `@everyone`) the moment one goes on sale.
+- **🎮 Steam sales** — watches a list of games and pings whoever added a game (or `@everyone`) the moment it goes on sale.
 
 Runs anywhere Python does — a Raspberry Pi, a spare PC, or a cheap VPS.
 
@@ -20,6 +20,8 @@ Runs anywhere Python does — a Raspberry Pi, a spare PC, or a cheap VPS.
   - [4. Install and run](#4-install-and-run)
 - [Slash commands](#slash-commands)
 - [Running it 24/7](#running-it-247)
+- [Upgrading an existing install](#upgrading-an-existing-install)
+- [Running tests](#running-tests)
 - [Project layout](#project-layout)
 - [Configuration reference](#configuration-reference)
 - [Troubleshooting](#troubleshooting)
@@ -28,11 +30,12 @@ Runs anywhere Python does — a Raspberry Pi, a spare PC, or a cheap VPS.
 
 ## Features
 
-- Calendar reminders at configurable thresholds (default: 24h and 1h before an event starts), each firing only once
+- Calendar reminders at configurable thresholds (default: 24h and 1h before an event starts), each firing only once. All-day events are timed from midnight in your Google Calendar's own timezone
 - Steam sale detection — alerts only when a tracked game *newly* goes on sale, not on every check
 - Personal ownership: games added via `/addgame` or `/wishlist import` are tagged to whoever added them, and that person gets a DM + channel ping when their specific game goes on sale. Games with no known owner fall back to an `@everyone` channel alert
 - Import an entire public Steam wishlist in one command
-- On-demand bot health check via `/status`
+- Steam price lookups are spaced ~1.5s apart to stay within Steam's rate limits, and all network calls run in the background so the bot stays responsive during checks
+- On-demand health check via `/status`; one feature failing (e.g. Google being down) doesn't stop the others
 - Notifications go to both DMs and a channel where relevant
 - Persists state to a local JSON file, so restarts don't cause duplicate reminders
 - No database, no paid APIs — Google Calendar and Steam's storefront/wishlist endpoints are both free
@@ -100,11 +103,11 @@ Available to anyone in the server:
 | `/removegame` | `link_or_id` | Removes a game by the same input |
 | `/listgames` | — | Lists everything tracked, and who added each one |
 | `/wishlist import` | `profile` | Imports every game from a public Steam wishlist, tagged to you |
-| `/status` | — | Shows uptime, last check time, and calendar/Steam connection health |
+| `/status` | — | Shows uptime, last check time, and each feature's health |
 
 **How ownership works:** any game added via `/addgame` or `/wishlist import` is tagged to whoever ran the command. When that game goes on sale, only that person gets DMed and @-mentioned in the channel — not the whole server. Games with no known owner (e.g. hand-edited into `data/games.json`) fall back to a general `@everyone` channel alert.
 
-**Wishlist import:** point it at your Steam profile — `steamcommunity.com/profiles/<numbers>` works out of the box; a custom URL like `steamcommunity.com/id/yourname` needs `STEAM_API_KEY` set in `.env` (free, see [Requirements](#requirements)). Your wishlist must be set to **Public** in your Steam privacy settings for this to work.
+**Wishlist import:** point it at your Steam profile — `steamcommunity.com/profiles/<numbers>` works out of the box; a custom URL like `steamcommunity.com/id/yourname` needs `STEAM_API_KEY` set in `.env` (free, see [Requirements](#requirements)). Your wishlist must be public: in Steam, go to **Edit Profile → Privacy Settings** and set **Game details** to **Public** (that setting controls wishlist visibility).
 
 If commands don't appear when you type `/` in Discord, set `DISCORD_GUILD_ID` in `.env` and restart — this syncs commands instantly to your server instead of waiting up to an hour for the global sync.
 
@@ -127,12 +130,33 @@ The bot only checks for updates while it's running, so it needs to stay up. Opti
 
 - **Cloud hosting** — Railway, Render, or a small VPS work too if you'd rather not rely on hardware at home staying on.
 
+## Upgrading an existing install
+
+Older versions kept everything in the project root and started with
+`python bot.py`. After pulling the new code:
+
+1. Move your runtime files into `data/`:
+   ```bash
+   mkdir -p data
+   mv credentials.json token.json state.json data/ 2>/dev/null
+   ```
+   Keeping `state.json` means already-sent reminders won't be sent again.
+2. Start the bot with `python -m assistant_bot` instead of `python bot.py`.
+3. On systemd, re-copy the unit (its `ExecStart` changed) and reload:
+   ```bash
+   sudo cp discord-bot.service /etc/systemd/system/   # re-apply your path/user edits
+   sudo systemctl daemon-reload
+   sudo systemctl restart discord-bot
+   ```
+4. Re-run `pip install -r requirements.txt` to pick up any new dependencies.
+
 ## Running tests
 
-The project has a pytest suite covering the watchlist logic, calendar reminder
-math, Steam wishlist import, storage, and the slash commands themselves — all
-with Discord/Google/Steam network calls mocked out, so tests never touch your
-real `data/` folder or any live API.
+The project has a pytest suite covering each feature's service logic (calendar
+reminder math and timezones, Steam prices, wishlist import, rate limiting, and
+watchlist thread safety), the slash commands, notifications, config, and the
+scheduler. Discord/Google/Steam network calls are all mocked out, so tests
+never touch your real `data/` folder or any live API.
 
 ```bash
 pip install -r requirements-dev.txt
@@ -174,7 +198,7 @@ plus a **cog** (Discord: slash commands and the scheduled check). To add one,
 say an Amazon price tracker:
 
 1. Write `assistant_bot/services/amazon.py` with no Discord imports, so it's easy to unit test.
-2. Write `assistant_bot/cogs/amazon.py` with a `FeatureCog` subclass: set `feature_name`, implement `run_check()`, and add its slash commands. Send alerts with `self.bot.notifier.send(...)` and persist state with `self.bot.store`.
+2. Write `assistant_bot/cogs/amazon.py` with a `FeatureCog` subclass: set `feature_name`, implement `run_check()`, and add its slash commands. Send alerts with `self.bot.notifier.send(...)` and persist state with `self.bot.store`. Call blocking service functions (network requests, file locks) with `await asyncio.to_thread(...)` so they don't freeze the bot.
 3. Add the cog class to `COGS` in `assistant_bot/bot.py`.
 
 The bot calls every feature's `run_check()` each interval. If one raises, the
@@ -201,4 +225,8 @@ All settings live in `.env` (copy from `.env.example`):
 - **Slash commands don't show up** — set `DISCORD_GUILD_ID` in `.env` and restart for instant sync, or wait up to an hour for global sync.
 - **`@everyone` isn't pinging** — check the bot's role has the **Mention @everyone, @here, and All Roles** permission (Server Settings → Roles), and that there's no channel-specific override denying it.
 - **Bot appears offline in Discord** — confirm the process is actually running and check the terminal/logs for errors; a bad token is the most common cause.
+- **All-day event reminders arrive at the wrong time** — all-day events are timed from midnight in your Google Calendar's timezone. Check it under Google Calendar **Settings → General → Time zone**.
+- **Bot didn't start: "Config error: ..."** — a required `.env` value is missing or isn't a number. The message names the variable to fix.
+- **Steam checks take a while** — price lookups are spaced ~1.5s apart to avoid Steam rate limits, so a check takes about 1.5s per tracked game (300 games ≈ 7.5 minutes). The bot stays responsive meanwhile. If checks take longer than `CHECK_INTERVAL_MINUTES`, they simply run back-to-back.
+- **`/wishlist import` says the wishlist is private or empty** — Steam gives the same answer for private wishlists, empty ones, and wrong profiles. Check the profile link, and that **Game details** is set to **Public** in your Steam privacy settings.
 - **Duplicate reminders on first run** — expected if events already fall within your reminder window when you first start the bot, since nothing's marked as sent yet. Only fires once per event/threshold after that.

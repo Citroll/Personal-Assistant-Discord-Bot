@@ -172,3 +172,44 @@ class TestSaleAlerts:
         monkeypatch.setattr(steam_service, "check_for_new_sales", boom)
         with pytest.raises(RuntimeError):
             await cog.run_check()
+
+
+class TestRunsOffEventLoop:
+    """Every blocking service call must run in a worker thread, or a slow
+    Steam response would freeze the whole bot.
+    """
+
+    @staticmethod
+    def recorder(seen, result):
+        import threading
+
+        def fake(*args, **kwargs):
+            seen.append(threading.current_thread() is threading.main_thread())
+            return result
+
+        return fake
+
+    async def test_sale_check(self, cog, monkeypatch):
+        seen = []
+        monkeypatch.setattr(steam_service, "check_for_new_sales", self.recorder(seen, []))
+        await cog.run_check()
+        assert seen == [False]
+
+    async def test_addgame(self, cog, isolated_games_file, monkeypatch):
+        seen = []
+        monkeypatch.setattr(steam_service, "get_price_info", self.recorder(seen, None))
+        monkeypatch.setattr(steam_service, "add_game", self.recorder(seen, True))
+        await cog.addgame.callback(cog, make_interaction(), "42")
+        assert seen == [False, False]
+
+    async def test_removegame(self, cog, isolated_games_file, monkeypatch):
+        seen = []
+        monkeypatch.setattr(steam_service, "remove_game", self.recorder(seen, None))
+        await cog.removegame.callback(cog, make_interaction(), "42")
+        assert seen == [False]
+
+    async def test_wishlist_import(self, cog, isolated_games_file, monkeypatch):
+        seen = []
+        monkeypatch.setattr(steam_service, "import_wishlist", self.recorder(seen, ([], [], "nope")))
+        await cog.wishlist_import.callback(cog, make_interaction(), "x")
+        assert seen == [False]

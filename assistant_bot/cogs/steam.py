@@ -1,7 +1,12 @@
 """
 Steam sale tracking: watchlist slash commands, plus sale alerts. Games with a
 known owner ping that person; games with no owner ping @everyone.
+
+Service calls that hit the network or take the watchlist lock run via
+asyncio.to_thread so they never block the Discord event loop.
 """
+import asyncio
+
 import discord
 from discord import app_commands
 
@@ -15,7 +20,8 @@ class SteamCog(FeatureCog):
     wishlist = app_commands.Group(name="wishlist", description="Manage Steam wishlist imports")
 
     async def run_check(self) -> None:
-        for game in steam_service.check_for_new_sales(self.bot.store):
+        newly_on_sale = await asyncio.to_thread(steam_service.check_for_new_sales, self.bot.store)
+        for game in newly_on_sale:
             message = (
                 f"🎮 **Sale alert:** {game['name']} is now "
                 f"{game['discount_percent']}% off — "
@@ -39,9 +45,9 @@ class SteamCog(FeatureCog):
             return
 
         await interaction.response.defer()
-        info = steam_service.get_price_info(appid)
+        info = await asyncio.to_thread(steam_service.get_price_info, appid)
         name = info["name"] if info else f"App {appid}"
-        added = steam_service.add_game(appid, name, added_by=interaction.user.id)
+        added = await asyncio.to_thread(steam_service.add_game, appid, name, added_by=interaction.user.id)
 
         if added:
             await interaction.followup.send(
@@ -59,7 +65,7 @@ class SteamCog(FeatureCog):
             await interaction.response.send_message("Couldn't find an App ID in that.", ephemeral=True)
             return
 
-        removed_name = steam_service.remove_game(appid)
+        removed_name = await asyncio.to_thread(steam_service.remove_game, appid)
         if removed_name:
             await interaction.response.send_message(f"🗑️ Removed **{removed_name}** from the watchlist.")
         else:
@@ -90,7 +96,9 @@ class SteamCog(FeatureCog):
     )
     async def wishlist_import(self, interaction: discord.Interaction, profile: str):
         await interaction.response.defer()
-        added, skipped, error = steam_service.import_wishlist(profile, added_by=interaction.user.id)
+        added, skipped, error = await asyncio.to_thread(
+            steam_service.import_wishlist, profile, added_by=interaction.user.id
+        )
 
         if error:
             await interaction.followup.send(f"⚠️ {error}")
