@@ -1,5 +1,5 @@
 """
-Tests for steam_service.py: App ID / SteamID parsing, watchlist CRUD,
+Tests for assistant_bot/services/steam.py: App ID / SteamID parsing, watchlist CRUD,
 price lookups, sale detection, and wishlist import - all with real network
 calls mocked out.
 """
@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-import steam_service
+from assistant_bot.services import steam as steam_service
 
 
 # ---------------------------------------------------------------------------

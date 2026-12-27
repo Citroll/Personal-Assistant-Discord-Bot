@@ -67,8 +67,8 @@ Runs anywhere Python does — a Raspberry Pi, a spare PC, or a cheap VPS.
 3. **APIs & Services → Credentials → Create Credentials → OAuth client ID**.
    - If prompted, set up the consent screen first: choose **External**, fill in the required fields, and add yourself as a **Test user** — this keeps the app private to you with no Google review needed.
    - Application type: **Desktop app**.
-4. Download the resulting JSON and save it as `credentials.json` in the project folder.
-5. On first run, the bot opens a browser window asking you to authorize read-only calendar access. This creates `token.json`, reused automatically after that.
+4. Download the resulting JSON and save it as `data/credentials.json`.
+5. On first run, the bot opens a browser window asking you to authorize read-only calendar access. This creates `data/token.json`, reused automatically after that.
 
 ### 3. Configure environment variables
 
@@ -85,7 +85,7 @@ python3 -m venv venv
 source venv/bin/activate      # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 
-python bot.py
+python -m assistant_bot
 ```
 
 You should see `Logged in as YourBotName#1234` in the terminal. On first run it'll also prompt you to authorize Google Calendar in a browser.
@@ -102,7 +102,7 @@ Available to anyone in the server:
 | `/wishlist import` | `profile` | Imports every game from a public Steam wishlist, tagged to you |
 | `/status` | — | Shows uptime, last check time, and calendar/Steam connection health |
 
-**How ownership works:** any game added via `/addgame` or `/wishlist import` is tagged to whoever ran the command. When that game goes on sale, only that person gets DMed and @-mentioned in the channel — not the whole server. Games with no known owner (e.g. hand-edited into `games.json`) fall back to a general `@everyone` channel alert.
+**How ownership works:** any game added via `/addgame` or `/wishlist import` is tagged to whoever ran the command. When that game goes on sale, only that person gets DMed and @-mentioned in the channel — not the whole server. Games with no known owner (e.g. hand-edited into `data/games.json`) fall back to a general `@everyone` channel alert.
 
 **Wishlist import:** point it at your Steam profile — `steamcommunity.com/profiles/<numbers>` works out of the box; a custom URL like `steamcommunity.com/id/yourname` needs `STEAM_API_KEY` set in `.env` (free, see [Requirements](#requirements)). Your wishlist must be set to **Public** in your Steam privacy settings for this to work.
 
@@ -123,7 +123,7 @@ The bot only checks for updates while it's running, so it needs to stay up. Opti
   ```
   Edit the `WorkingDirectory`, `ExecStart`, and `User` fields in the service file to match your setup first.
 
-- **Windows PC** — disable sleep (Settings → Power & battery), then use Task Scheduler with a trigger of "At log on" running `venv\Scripts\pythonw.exe bot.py`.
+- **Windows PC** — disable sleep (Settings → Power & battery), then use Task Scheduler with a trigger of "At log on" running `venv\Scripts\pythonw.exe -m assistant_bot` with the project folder as the "Start in" directory.
 
 - **Cloud hosting** — Railway, Render, or a small VPS work too if you'd rather not rely on hardware at home staying on.
 
@@ -132,7 +132,7 @@ The bot only checks for updates while it's running, so it needs to stay up. Opti
 The project has a pytest suite covering the watchlist logic, calendar reminder
 math, Steam wishlist import, storage, and the slash commands themselves — all
 with Discord/Google/Steam network calls mocked out, so tests never touch your
-real `state.json`, `games.json`, or any live API.
+real `data/` folder or any live API.
 
 ```bash
 pip install -r requirements-dev.txt
@@ -142,18 +142,43 @@ pytest
 ## Project layout
 
 ```
-bot.py               # Entry point: Discord client, scheduler, slash commands
-calendar_service.py  # Google Calendar OAuth + event/reminder logic
-steam_service.py     # Steam price lookups + watchlist management
-storage.py           # Tiny JSON key-value store for persisted state
-tests/                # Pytest suite (see "Running tests" above)
-games.json            # Steam watchlist (editable directly or via /addgame)
-state.json            # Auto-generated: tracks sent reminders & last known prices
-credentials.json      # Your Google OAuth client secret (you provide this)
-token.json             # Auto-generated after first Google login
+assistant_bot/
+  __main__.py          # Entry point: `python -m assistant_bot`
+  bot.py               # Discord client: loads cogs, syncs commands, runs scheduled checks
+  config.py            # Settings from .env, and the data/ folder location
+  notifier.py          # Shared DM + channel alert logic
+  health.py            # Per-feature health tracking for /status
+  storage.py           # Tiny JSON key-value store for persisted state
+  services/            # Plain logic and API calls, no Discord code
+    calendar.py        #   Google Calendar OAuth + reminder math
+    steam.py           #   Steam prices, watchlist, wishlist import
+  cogs/                # Discord-facing features: slash commands + scheduled checks
+    base.py            #   FeatureCog base class (read this to add a feature)
+    calendar.py        #   Calendar reminders
+    steam.py           #   /addgame, /removegame, /listgames, /wishlist import, sale alerts
+    status.py          #   /status
+data/
+  games.json           # Steam watchlist (editable directly or via /addgame)
+  state.json           # Auto-generated: sent reminders & last known prices
+  credentials.json     # Your Google OAuth client secret (you provide this)
+  token.json           # Auto-generated after first Google login
+tests/                 # Pytest suite, mirroring the package layout
 .env                   # Your local config (never commit this)
 discord-bot.service    # systemd unit for running on Linux/Raspberry Pi
 ```
+
+### Adding a feature
+
+Each feature is a **service** (plain Python: API calls, parsing, persistence)
+plus a **cog** (Discord: slash commands and the scheduled check). To add one,
+say an Amazon price tracker:
+
+1. Write `assistant_bot/services/amazon.py` with no Discord imports, so it's easy to unit test.
+2. Write `assistant_bot/cogs/amazon.py` with a `FeatureCog` subclass: set `feature_name`, implement `run_check()`, and add its slash commands. Send alerts with `self.bot.notifier.send(...)` and persist state with `self.bot.store`.
+3. Add the cog class to `COGS` in `assistant_bot/bot.py`.
+
+The bot calls every feature's `run_check()` each interval. If one raises, the
+error is shown in `/status` and the other features still run.
 
 ## Configuration reference
 
@@ -166,8 +191,9 @@ All settings live in `.env` (copy from `.env.example`):
 | `DISCORD_CHANNEL_ID` | Yes | Channel ID for posted alerts |
 | `DISCORD_GUILD_ID` | No | Your server ID, for instant slash-command sync |
 | `STEAM_API_KEY` | No | Enables `/wishlist import` for custom (non-numeric) profile URLs |
-| `CHECK_INTERVAL_MINUTES` | No (default `60`) | How often to check calendar + Steam |
+| `CHECK_INTERVAL_MINUTES` | No (default `60`) | How often to run every feature's check |
 | `CALENDAR_REMINDER_HOURS` | No (default `24,1`) | Comma-separated hours-before-event to remind at |
+| `BOT_DATA_DIR` | No (default `data/`) | Where the watchlist, state, and Google OAuth files live |
 
 ## Troubleshooting
 

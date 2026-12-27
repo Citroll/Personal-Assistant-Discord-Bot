@@ -3,7 +3,7 @@ Steam price tracking via the public storefront API (no auth/API key required
 for price lookups; an optional STEAM_API_KEY enables vanity-URL resolution
 for wishlist imports).
 
-Games to track live in games.json, e.g.:
+Games to track live in data/games.json, e.g.:
 [
   {"appid": 271590, "name": "Grand Theft Auto V", "added_by": "123456789012345678"},
   {"appid": 1091500, "name": "Cyberpunk 2077", "added_by": null}
@@ -22,7 +22,9 @@ import re
 
 import requests
 
-GAMES_FILE = os.path.join(os.path.dirname(__file__), "games.json")
+from assistant_bot.config import DATA_DIR
+
+GAMES_FILE = str(DATA_DIR / "games.json")
 STEAM_APPDETAILS_URL = "https://store.steampowered.com/api/appdetails"
 # Replaced Steam's old store.steampowered.com/wishlist/.../wishlistdata/
 # endpoint, which Valve retired (it now just redirects to the store homepage).

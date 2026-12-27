@@ -1,5 +1,5 @@
 """
-Tests for calendar_service.py. get_upcoming_events talks to the real Google
+Tests for assistant_bot/services/calendar.py. get_upcoming_events talks to the real Google
 API so it isn't unit tested here beyond its auth error path - the reminder
 math in get_due_reminders is the part with real logic to verify.
 """
@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import calendar_service
+from assistant_bot.services import calendar as calendar_service
 
 
 def make_event(event_id: str, hours_from_now: float, summary: str = "Test event") -> dict:

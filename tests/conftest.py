@@ -1,9 +1,9 @@
 """
 Shared test setup.
 
-Critically, this sets required env vars and redirects the bot's state file
-to a temp location BEFORE bot.py is ever imported by a test module - this
-guarantees tests can never read or overwrite your real state.json.
+Critically, this points BOT_DATA_DIR at a throwaway directory BEFORE any
+assistant_bot module is imported, so tests can never read or overwrite the
+real data/ folder (games.json, state.json, Google OAuth files).
 """
 import os
 import sys
@@ -12,24 +12,22 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-# Make the project root importable (tests/ sits one level below bot.py etc.)
+# Make the project root importable (tests/ sits one level below assistant_bot/).
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-# Dummy Discord config so bot.py's required os.environ[...] lookups don't
-# raise KeyError on import. These are never used to make real API calls.
-os.environ.setdefault("DISCORD_BOT_TOKEN", "test-token")
-os.environ.setdefault("DISCORD_OWNER_ID", "111111111111111111")
-os.environ.setdefault("DISCORD_CHANNEL_ID", "222222222222222222")
+os.environ["BOT_DATA_DIR"] = tempfile.mkdtemp(prefix="discord-bot-tests-")
 
-# Redirect the bot's persisted state to an isolated temp file so tests never
-# touch the real state.json sitting next to bot.py.
-_TEST_STATE_DIR = tempfile.mkdtemp(prefix="discord-bot-tests-")
-os.environ.setdefault("BOT_STATE_FILE", os.path.join(_TEST_STATE_DIR, "test_state.json"))
+from assistant_bot.bot import AssistantBot  # noqa: E402
+from assistant_bot.config import Settings  # noqa: E402
+from assistant_bot.services import steam as steam_service  # noqa: E402
+
+OWNER_ID = 111111111111111111
+CHANNEL_ID = 222222222222222222
 
 
-def make_interaction(user_id: int = 111111111111111111, mention: str | None = None) -> MagicMock:
+def make_interaction(user_id: int = OWNER_ID, mention: str | None = None) -> MagicMock:
     """Builds a fake discord.Interaction with just the attributes the bot's
     slash commands touch, with the async Discord API calls mocked out.
     """
@@ -44,12 +42,43 @@ def make_interaction(user_id: int = 111111111111111111, mention: str | None = No
 
 
 @pytest.fixture
-def isolated_games_file(tmp_path, monkeypatch):
-    """Points steam_service's watchlist file at a throwaway path for the
-    duration of a test, so tests never read/write the project's real games.json.
-    """
-    import steam_service
+def settings(tmp_path):
+    return Settings(
+        bot_token="test-token",
+        owner_id=OWNER_ID,
+        channel_id=CHANNEL_ID,
+        state_file=tmp_path / "state.json",
+    )
 
+
+@pytest.fixture
+def bot(settings):
+    """A real AssistantBot with an isolated state file. It never connects to
+    Discord; cogs aren't added until a test calls setup_hook or add_cog.
+    """
+    return AssistantBot(settings)
+
+
+@pytest.fixture
+def mock_discord_io(bot, monkeypatch):
+    """Replaces the bot's fetch_user and get_channel with mocks and returns
+    them so tests can assert on what was sent.
+    """
+    fake_user = MagicMock()
+    fake_user.send = AsyncMock()
+    fetch_user = AsyncMock(return_value=fake_user)
+    monkeypatch.setattr(bot, "fetch_user", fetch_user)
+
+    fake_channel = MagicMock()
+    fake_channel.send = AsyncMock()
+    monkeypatch.setattr(bot, "get_channel", lambda channel_id: fake_channel)
+
+    return {"fetch_user": fetch_user, "dm": fake_user.send, "channel": fake_channel.send}
+
+
+@pytest.fixture
+def isolated_games_file(tmp_path, monkeypatch):
+    """Points the Steam watchlist file at a throwaway path for one test."""
     games_file = tmp_path / "games.json"
     monkeypatch.setattr(steam_service, "GAMES_FILE", str(games_file))
     return games_file

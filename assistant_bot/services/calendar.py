@@ -4,10 +4,10 @@ Google Calendar integration.
 First-time setup:
   1. In Google Cloud Console, create a project, enable the "Google Calendar API",
      and create OAuth 2.0 credentials of type "Desktop app".
-  2. Download the credentials JSON and save it next to this file as `credentials.json`.
-  3. Run `python calendar_service.py` once by itself (or just start the bot) -
-     a browser window will open asking you to log in and grant read-only calendar
-     access. This creates `token.json`, which is reused automatically after that.
+  2. Download the credentials JSON and save it as `data/credentials.json`.
+  3. Start the bot - a browser window will open asking you to log in and grant
+     read-only calendar access. This creates `data/token.json`, which is reused
+     automatically after that.
 
 The bot only ever reads your calendar (calendar.readonly scope) - it can't
 create, edit, or delete anything.
@@ -20,9 +20,11 @@ from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 
+from assistant_bot.config import DATA_DIR
+
 SCOPES = ["https://www.googleapis.com/auth/calendar.readonly"]
-CREDENTIALS_FILE = os.path.join(os.path.dirname(__file__), "credentials.json")
-TOKEN_FILE = os.path.join(os.path.dirname(__file__), "token.json")
+CREDENTIALS_FILE = str(DATA_DIR / "credentials.json")
+TOKEN_FILE = str(DATA_DIR / "token.json")
 
 
 def _get_credentials() -> Credentials:
@@ -37,7 +39,7 @@ def _get_credentials() -> Credentials:
             if not os.path.exists(CREDENTIALS_FILE):
                 raise FileNotFoundError(
                     "credentials.json not found. Download OAuth credentials from "
-                    "Google Cloud Console and place them next to calendar_service.py."
+                    f"Google Cloud Console and save them as {CREDENTIALS_FILE}."
                 )
             flow = InstalledAppFlow.from_client_secrets_file(CREDENTIALS_FILE, SCOPES)
             creds = flow.run_local_server(port=0)

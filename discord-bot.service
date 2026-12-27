@@ -7,7 +7,7 @@ Wants=network-online.target
 Type=simple
 # Change these two paths to match where you put the project and your user account
 WorkingDirectory=/home/pi/discord-bot
-ExecStart=/home/pi/discord-bot/venv/bin/python /home/pi/discord-bot/bot.py
+ExecStart=/home/pi/discord-bot/venv/bin/python -m assistant_bot
 Restart=on-failure
 RestartSec=10
 User=pi

@@ -10,6 +10,7 @@ state.json
 venv/
 __pycache__/
 *.pyc
+*.tmp
 .pytest_cache/
 .coverage
 htmlcov/

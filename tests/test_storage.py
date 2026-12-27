@@ -1,6 +1,6 @@
 import json
 
-from storage import JSONStore
+from assistant_bot.storage import JSONStore
 
 
 class TestJSONStore:
