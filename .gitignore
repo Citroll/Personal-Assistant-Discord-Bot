@@ -2,16 +2,18 @@
 .env
 credentials.json
 token.json
- 
+
 # Generated/local state
 state.json
- 
+
 # Python
 venv/
 __pycache__/
 *.pyc
- 
+.pytest_cache/
+.coverage
+htmlcov/
+
 # OS junk
 .DS_Store
 Thumbs.db
- 
