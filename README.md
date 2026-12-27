@@ -135,7 +135,18 @@ The bot only checks for updates while it's running, so it needs to stay up. Opti
   ```bash
   docker compose run --rm bot python -m assistant_bot.storage
   ```
-  Back up the database with `docker compose exec -T db pg_dump -U bot bot > backup.sql`. Never run `docker compose down -v`: it deletes the database.
+  Never run `docker compose down -v`: it deletes the database.
+
+  **Nightly backups:** `scripts/backup-db.sh` saves a checked backup to `~/backups/discord-bot-db` and deletes ones older than 14 days (change with `BACKUP_DIR` and `KEEP_DAYS`). To run it at 3:30 every night, create the folder with `mkdir -p ~/backups/discord-bot-db`, then add this with `crontab -e`, adjusting the project path:
+  ```
+  30 3 * * * $HOME/projects/discord-bot/scripts/backup-db.sh >> $HOME/backups/discord-bot-db/backup.log 2>&1
+  ```
+  **To restore a backup** (this replaces the current data):
+  ```bash
+  docker compose stop bot
+  docker compose exec -T db pg_restore -U bot -d bot --clean --if-exists --single-transaction < ~/backups/discord-bot-db/bot-YYYYMMDD-HHMMSS.dump
+  docker compose start bot
+  ```
 
 - **Windows PC** — disable sleep (Settings → Power & battery), then use Task Scheduler with a trigger of "At log on" running `venv\Scripts\pythonw.exe -m assistant_bot` with the project folder as the "Start in" directory.
 
@@ -205,6 +216,7 @@ tests/                 # Pytest suite, mirroring the package layout
 Dockerfile             # Image for the bot
 compose.yaml           # The bot service
 compose.override.yaml  # Adds PostgreSQL (merged automatically)
+scripts/backup-db.sh   # Nightly PostgreSQL backup (run from cron)
 discord-bot.service    # systemd unit for running on Linux/Raspberry Pi
 ```
 
